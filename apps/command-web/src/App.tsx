@@ -72,7 +72,10 @@ export function App({ node }: { node: CommandNode }) {
         </div>
         <div className="pills" role="status" aria-label="Connectivity and model status">
           <span className={`pill ${snap.radio === 'open' ? 'ok' : 'bad'}`} title="RadioSim: simulated local radio">
-            Mesh (simulated radio): {snap.radio === 'open' ? `${radioPeers.length} peer${radioPeers.length === 1 ? '' : 's'} in range` : snap.radio}
+            Mesh (simulated radio):{' '}
+            {snap.radio === 'open'
+              ? `${radioPeers.length} peer${radioPeers.length === 1 ? '' : 's'} in range`
+              : 'not connected (RadioSim runs on the demo machine)'}
           </span>
           <span className={`pill ${snap.uplink ? 'ok' : 'bad'}`}>
             Uplink: {snap.uplink ? 'online' : !snap.online ? 'offline' : 'cut in RadioSim'}

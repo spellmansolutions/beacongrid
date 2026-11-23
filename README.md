@@ -24,7 +24,7 @@ Work in progress. This section lists what exists in the repository today.
 | `tools/radiosim/src/field-sim.ts` — simulated field device with no model | Working |
 | `fixtures/` — public-domain FEMA photos ([attribution](fixtures/ATTRIBUTION.md)) | 4 photos |
 | Firebase project `beacongrid-hybrid` (AI Logic with Gemini Developer API, App Check enforced, anonymous Auth, Firestore, Remote Config) | Live; Firestore rules (6 emulator tests) and Remote Config template deployed from `infra/firebase/` |
-| Hosted Command web (Firebase Hosting + reCAPTCHA Enterprise for App Check) | Configured in `firebase.json`; not deployed |
+| Hosted Command web: https://beacongrid-hybrid.web.app (Firebase Hosting; App Check via reCAPTCHA Enterprise) | Live; cloud sync, leads and AI Logic verified on the public URL. The simulated mesh needs RadioSim running locally |
 | `apps/field-ios`, `apps/field-android` | Not started |
 
 ## Run what exists
@@ -49,7 +49,13 @@ scripts/dev-server.sh web-start    # Command web on http://127.0.0.1:5173 (Chrom
 
 AI Logic enforces App Check. On localhost, set `VITE_APPCHECK_DEBUG_TOKEN` in `.env.local` to a
 debug token registered for the web app (Firebase console → App Check → Manage debug tokens).
-Without it, AI requests are rejected. Never put a debug token in a hosted build.
+Without it, AI requests are rejected. Hosted builds use reCAPTCHA Enterprise
+(`VITE_RECAPTCHA_ENTERPRISE_SITE_KEY`); `.env.production.local` blanks the debug token so it can
+never reach a hosted bundle:
+
+```sh
+npm run build -w apps/command-web && npx firebase-tools deploy --only hosting
+```
 
 Try "inference follows the mesh" without any phone: a simulated field device with no model sends
 a photo over RadioSim; Command web tags it (on-device in Chrome when the model is ready, otherwise
