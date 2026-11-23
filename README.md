@@ -25,7 +25,8 @@ Work in progress. This section lists what exists in the repository today.
 | `fixtures/` — public-domain FEMA photos ([attribution](fixtures/ATTRIBUTION.md)) | 4 photos |
 | Firebase project `beacongrid-hybrid` (AI Logic with Gemini Developer API, App Check enforced, anonymous Auth, Firestore, Remote Config) | Live; Firestore rules (6 emulator tests) and Remote Config template deployed from `infra/firebase/` |
 | Hosted Command web: https://beacongrid-hybrid.web.app (Firebase Hosting; App Check via reCAPTCHA Enterprise) | Live; cloud sync, leads and AI Logic verified on the public URL. The simulated mesh needs RadioSim running locally |
-| `apps/field-ios`, `apps/field-android` | Not started |
+| `apps/field-ios` — SwiftUI field app: journal-first capture, Apple Foundation Models note structuring (on-device, `@Generable`), cloud Gemini via Firebase AI Logic on the same session API, person-related privacy gate, photo hand-off to the mesh, tasks inbox; `BeaconGridKit` Swift package (8 tests, verifies TypeScript-sealed envelopes) | Working in the iOS 27 Simulator: on-device structuring verified, joined the mesh, photo tagged by Command web and returned, cloud acceptance and task round trip verified |
+| `apps/field-android` | Not started |
 
 ## Run what exists
 
@@ -72,6 +73,26 @@ On-device inference in Chrome needs desktop Chrome with the Prompt API flags
 (`chrome://flags/#prompt-api`, `#prompt-api-multimodal-input`, `#gemma4-for-built-in-ai`) and a
 one-time model download, started with the "Prepare on-device model" button. Without it the same
 code path answers from the cloud and the badge says so.
+
+### iOS field app (Simulator on a Mac)
+
+Open `apps/field-ios/BeaconGridField.xcodeproj` in Xcode 27 (iOS 27 SDK; Swift package
+dependencies resolve automatically). Put the iOS app's `GoogleService-Info.plist` (from
+`npx firebase-tools apps:sdkconfig IOS <appId>`) in `apps/field-ios/BeaconGridField/`; it is
+gitignored. Without it the app still captures, structures on-device and syncs over the mesh.
+
+```sh
+cd apps/field-ios/BeaconGridKit && swift test     # canonical JSON, envelopes, mesh, projection
+# RadioSim must be reachable from the Mac: list a private address it may also listen on
+HOST=127.0.0.1,<this machine's LAN or VPN address> scripts/dev-server.sh start
+# Launch in the Simulator (App Check debug token registered for the iOS app):
+SIMCTL_CHILD_FIRAAppCheckDebugToken=<token> SIMCTL_CHILD_BEACONGRID_RADIOSIM_URL=ws://<address>:8787 \
+  xcrun simctl launch "<simulator>" org.beacongrid.field
+```
+
+Apple's on-device model runs in the Simulator when the host Mac has Apple Intelligence enabled.
+Debug builds accept `BEACONGRID_AUTOREPORT` (and `_PHOTO`, `_PERSON`) and `BEACONGRID_AUTOACK`
+launch variables so scripted runs can file a report and acknowledge tasks without tapping.
 
 ### Cloud gateway, leads and tasks
 

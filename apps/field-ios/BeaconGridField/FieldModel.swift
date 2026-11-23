@@ -93,8 +93,22 @@ final class FieldModel {
       let env = ProcessInfo.processInfo.environment
       if let note = env["BEACONGRID_AUTOREPORT"], !autoReported {
         autoReported = true
-        await saveReport(note: note, personRelated: env["BEACONGRID_AUTOREPORT_PERSON"] == "1", photo: nil)
+        let photo = env["BEACONGRID_AUTOREPORT_PHOTO"].flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+        await saveReport(note: note, personRelated: env["BEACONGRID_AUTOREPORT_PERSON"] == "1", photo: photo)
       }
+      autoAcknowledge = env["BEACONGRID_AUTOACK"] == "1"
+    #endif
+  }
+
+  #if DEBUG
+    /// Scripted runs: acknowledge tasks for this device as they arrive.
+    private var autoAcknowledge = false
+  #endif
+
+  private func autoAckIfScripted() async {
+    #if DEBUG
+      guard autoAcknowledge else { return }
+      for t in myTasks where t.status == "open" { await setTask(t, status: "acknowledged") }
     #endif
   }
 
@@ -166,6 +180,7 @@ final class FieldModel {
     view = projectIncident(events)
     acks = a
     blobs = Set(await store.listBlobs().map(\.hash))
+    await autoAckIfScripted()
   }
 
   func say(_ text: String) {
