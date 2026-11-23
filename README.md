@@ -180,8 +180,10 @@ Every device keeps an append-only journal of immutable events, each sealed with 
 its canonical JSON. Devices that can reach each other exchange inventories, send records first and
 photo bytes afterwards, and acknowledge what they hold. Because the journal is a grow-only set,
 sync is idempotent and order-free: replays are harmless and any two devices converge, directly or
-through intermediaries. RadioSim stands in for the radio on emulators and simulators; it decides
-who is in range and drops everything else.
+through intermediaries. Records relay any number of hops; a photo relays at most three radio hops
+from its author (each announcement carries its hop count), so one 4 MB photo cannot flood a large
+mesh, and a photo that stops short reaches Command through the cloud instead. RadioSim stands in for
+the radio on emulators and simulators; it decides who is in range and drops everything else.
 
 ## Licence
 

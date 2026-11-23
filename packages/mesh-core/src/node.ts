@@ -1,7 +1,7 @@
 import { base64ToBytes, bytesToBase64, sha256 } from './canonical.ts';
 import { createEnvelope, verifyEnvelope } from './envelope.ts';
 import type { JournalStore } from './store.ts';
-import { PROTOCOL_VERSION } from './types.ts';
+import { PHOTO_HOP_BUDGET, PROTOCOL_VERSION } from './types.ts';
 import type {
   BlobMeta,
   EventEnvelope,
@@ -9,6 +9,7 @@ import type {
   ModelCaps,
   PeerLink,
   Role,
+  WireBlobMeta,
   WireMessage,
 } from './types.ts';
 
@@ -20,6 +21,8 @@ export interface MeshNodeOptions {
   store: JournalStore;
   /** Fetch photo bytes from peers. Records always sync first; turn off for constrained links. */
   wantBlobs?: boolean;
+  /** Radio hops a photo may travel from its author (default PHOTO_HOP_BUDGET). */
+  photoHopBudget?: number;
   now?: () => Date;
 }
 
@@ -68,6 +71,9 @@ export class MeshNode {
   activity = 0;
 
   private wantBlobs: boolean;
+  private hopBudget: number;
+  /** Hops from the author for photos received this session; photos already on disk count as 0. */
+  private blobHops = new Map<string, number>();
   private now: () => Date;
   private peers = new Map<string, PeerState>();
   private chain: Promise<void> = Promise.resolve();
@@ -87,6 +93,7 @@ export class MeshNode {
     this.caps = opts.caps;
     this.store = opts.store;
     this.wantBlobs = opts.wantBlobs ?? true;
+    this.hopBudget = opts.photoHopBudget ?? PHOTO_HOP_BUDGET;
     this.now = opts.now ?? (() => new Date());
   }
 
@@ -157,7 +164,7 @@ export class MeshNode {
       this.send(link, {
         t: 'inventory',
         eventIds: await this.store.listEventIds(),
-        blobs: await this.store.listBlobs(),
+        blobs: this.relayable(await this.store.listBlobs()),
       });
     });
   }
@@ -254,7 +261,16 @@ export class MeshNode {
     }
   }
 
-  private async onInventory(peer: PeerState, eventIds: string[], blobs: BlobMeta[]): Promise<void> {
+  /** Hop count travels with each photo we hold; ones at the end of their budget are not offered. */
+  private withHops(meta: BlobMeta): WireBlobMeta {
+    return { hash: meta.hash, mime: meta.mime, size: meta.size, hops: this.blobHops.get(meta.hash) ?? 0 };
+  }
+
+  private relayable(blobs: BlobMeta[]): WireBlobMeta[] {
+    return blobs.map((b) => this.withHops(b)).filter((b) => b.hops! < this.hopBudget);
+  }
+
+  private async onInventory(peer: PeerState, eventIds: string[], blobs: WireBlobMeta[]): Promise<void> {
     for (const id of eventIds) peer.knownEvents.add(id);
     for (const b of blobs) peer.knownBlobs.add(b.hash);
 
@@ -265,6 +281,7 @@ export class MeshNode {
     const wantBlobHashes: string[] = [];
     if (this.wantBlobs) {
       for (const b of blobs) {
+        if ((b.hops ?? 0) >= this.hopBudget) continue; // past its hop budget: the record is enough
         if (!(await this.store.getBlob(b.hash))) wantBlobHashes.push(b.hash);
       }
     }
@@ -282,7 +299,7 @@ export class MeshNode {
     this.sendEvents(peer, toPush);
 
     // Then tell the peer about blobs it has not heard of; it pulls what it wants.
-    const unseen = (await this.store.listBlobs()).filter((b) => !peer.knownBlobs.has(b.hash));
+    const unseen = this.relayable(await this.store.listBlobs()).filter((b) => !peer.knownBlobs.has(b.hash));
     if (unseen.length) {
       for (const b of unseen) peer.knownBlobs.add(b.hash);
       this.send(peer.link, { t: 'inventory', eventIds: [], blobs: unseen });
@@ -298,7 +315,7 @@ export class MeshNode {
     this.sendEvents(peer, events);
     for (const hash of blobHashes) {
       const blob = await this.store.getBlob(hash);
-      if (blob) this.send(peer.link, { t: 'blob', meta: blob.meta, dataB64: bytesToBase64(blob.data) });
+      if (blob) this.send(peer.link, { t: 'blob', meta: this.withHops(blob.meta), dataB64: bytesToBase64(blob.data) });
     }
   }
 
@@ -341,7 +358,9 @@ export class MeshNode {
     return fresh;
   }
 
-  private async onBlob(peerId: string, peer: PeerState, meta: BlobMeta, dataB64: string): Promise<void> {
+  private async onBlob(peerId: string, peer: PeerState, wire: WireBlobMeta, dataB64: string): Promise<void> {
+    const meta: BlobMeta = { hash: wire.hash, mime: wire.mime, size: wire.size };
+    const hops = (typeof wire.hops === 'number' && wire.hops >= 0 ? wire.hops : 0) + 1;
     let data: Uint8Array;
     try {
       data = base64ToBytes(dataB64);
@@ -355,6 +374,7 @@ export class MeshNode {
     }
     peer.knownBlobs.add(meta.hash);
     const inserted = await this.store.putBlob(meta, data);
+    if (inserted || hops < (this.blobHops.get(meta.hash) ?? Infinity)) this.blobHops.set(meta.hash, hops);
     this.send(peer.link, { t: 'ack', eventIds: [], blobHashes: [meta.hash] });
     if (inserted) {
       this.emit('blob', meta, peerId);
@@ -394,10 +414,17 @@ export class MeshNode {
   }
 
   private announceBlob(meta: BlobMeta, exceptPeerId: string | null): void {
+    const wire = this.withHops(meta);
+    if (wire.hops! >= this.hopBudget) return;
     for (const [peerId, peer] of this.peers) {
       if (peerId === exceptPeerId || !peer.info?.compatible || peer.knownBlobs.has(meta.hash)) continue;
       peer.knownBlobs.add(meta.hash);
-      this.send(peer.link, { t: 'inventory', eventIds: [], blobs: [meta] });
+      this.send(peer.link, { t: 'inventory', eventIds: [], blobs: [wire] });
     }
+  }
+
+  /** Radio hops between this device and the author of a photo it holds (0 for its own). */
+  photoHops(hash: string): number {
+    return this.blobHops.get(hash) ?? 0;
   }
 }

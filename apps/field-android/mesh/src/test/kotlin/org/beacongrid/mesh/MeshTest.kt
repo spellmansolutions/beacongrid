@@ -96,6 +96,22 @@ class MeshTest {
     assertEquals(1, c.store.allEvents().size)
   }
 
+  @Test fun `hop budget lets a record cross five hops but its photo only three`() {
+    val nodes = (0..5).map { MeshNode("n$it", "inc", "responder", "none", MemoryStore()) }
+    nodes.zipWithNext().forEach { (x, y) -> link(x, y) }
+    settle()
+    val e = bus.submit<EventEnvelope> {
+      val meta = nodes[0].addBlob("image/jpeg", ByteArray(512) { 3 })
+      nodes[0].append("observation.created", mapOf("observationId" to Json.of("o1"), "kind" to Json.of("photo"), "evidenceHashes" to Json.strings(listOf(meta.hash))))
+    }.get()
+    settle()
+    val hash = (e.payload["evidenceHashes"] as Json.Arr).items.first().string!!
+    assertTrue(nodes.all { it.store.getEvent(e.eventId) != null }, "record everywhere")
+    assertEquals(listOf(true, true, true, true, false, false), nodes.map { it.store.getBlob(hash) != null })
+    assertEquals(listOf(0, 1, 2, 3), nodes.take(4).map { it.photoHops(hash) })
+    assertEquals(null, nodes[3].store.getBlob(hash)!!.first.hops, "hop count is never stored")
+  }
+
   @Test fun `tampered and foreign events are rejected`() {
     val a = MeshNode("a", "inc", "responder", "none", MemoryStore())
     val bad = createEnvelope("inc", "x", "task.created", mapOf("taskId" to Json.of("t"), "approvedBy" to Json.of("me")))

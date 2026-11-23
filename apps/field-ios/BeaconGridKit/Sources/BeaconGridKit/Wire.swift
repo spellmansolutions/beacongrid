@@ -9,12 +9,21 @@ public struct BlobMeta: Codable, Sendable, Hashable {
   public var hash: String
   public var mime: String
   public var size: Int
-  public init(hash: String, mime: String, size: Int) {
+  /// Wire only: radio hops from the device that took the photo (nil means 0, so older clients
+  /// interoperate). Never stored, never hashed.
+  public var hops: Int?
+  public init(hash: String, mime: String, size: Int, hops: Int? = nil) {
     self.hash = hash
     self.mime = mime
     self.size = size
+    self.hops = hops
   }
+
+  public var withoutHops: BlobMeta { BlobMeta(hash: hash, mime: mime, size: size) }
 }
+
+/// Records travel any distance; a photo is relayed at most this many radio hops from its author.
+public let photoHopBudget = 3
 
 /// RescueMesh wire protocol (same messages as packages/mesh-core/src/types.ts).
 public enum WireMessage: Sendable, Equatable {

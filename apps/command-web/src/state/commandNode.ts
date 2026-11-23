@@ -370,6 +370,11 @@ export class CommandNode {
     this.gateway?.kick();
   }
 
+  /** Radio hops this photo crossed to reach this station (0: authored here, or before this session). */
+  photoHops(hash: string): number {
+    return this.node.photoHops(hash);
+  }
+
   async blobUrl(hash: string): Promise<string | null> {
     const cached = this.blobUrls.get(hash);
     if (cached) return cached;

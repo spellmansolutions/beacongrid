@@ -1,4 +1,4 @@
-import type { ObservationView, SuggestionView } from '@beacongrid/mesh-core';
+import { PHOTO_HOP_BUDGET, type ObservationView, type SuggestionView } from '@beacongrid/mesh-core';
 import { useEffect, useState } from 'react';
 import { ACCESS_STATES, AI_CATEGORIES, AI_TAGS, LIMITS } from '../ai/contract.ts';
 import type { CommandNode, Snapshot } from '../state/commandNode.ts';
@@ -152,6 +152,15 @@ export function Inspector({ obs, snap, node }: { obs: ObservationView | null; sn
                 ? `held by ${acks.length} peer${acks.length > 1 ? 's' : ''}`
                 : 'this device only'}
         </dd>
+        {hash && snap.blobs.has(hash) && obs.authorDeviceId !== snap.deviceId && node.photoHops(hash) > 0 && (
+          <>
+            <dt>Photo route</dt>
+            <dd>
+              {node.photoHops(hash)} radio hop{node.photoHops(hash) === 1 ? '' : 's'} from the author (photos travel at most{' '}
+              {PHOTO_HOP_BUDGET}; records go any distance)
+            </dd>
+          </>
+        )}
         <dt>Location</dt>
         <dd>{obs.location ? `${obs.location.simulated ? 'simulated, ' : ''}±${obs.location.accuracyM} m` : 'none'}</dd>
         <dt>Privacy</dt>

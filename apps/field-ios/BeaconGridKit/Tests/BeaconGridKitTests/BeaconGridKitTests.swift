@@ -100,6 +100,23 @@ func settle() async { try? await Task.sleep(for: .milliseconds(300)) }
   #expect(await c.store.allEvents().count == 1)
 }
 
+@Test func hopBudgetLetsARecordCrossFiveHopsButItsPhotoOnlyThree() async throws {
+  let nodes = (0...5).map { MeshNode(deviceId: "n\($0)", incidentId: "inc", role: .responder, caps: .none, store: MemoryStore()) }
+  for i in 0..<5 { await link(nodes[i], nodes[i + 1]) }
+  await settle()
+  let meta = try await nodes[0].addBlob(mime: "image/jpeg", data: Data(repeating: 3, count: 512))
+  let e = try await nodes[0].append("observation.created", ["observationId": "o1", "kind": "photo", "evidenceHashes": .array([.string(meta.hash)])])
+  await settle()
+  for n in nodes { #expect(await n.store.getEvent(e.eventId) != nil) }
+  var has: [Bool] = []
+  for n in nodes { has.append(await n.store.getBlob(meta.hash) != nil) }
+  #expect(has == [true, true, true, true, false, false])
+  var hops: [Int] = []
+  for n in nodes.prefix(4) { hops.append(await n.photoHops(meta.hash)) }
+  #expect(hops == [0, 1, 2, 3])
+  #expect(await nodes[3].store.getBlob(meta.hash)?.meta.hops == nil, "hop count is never stored")
+}
+
 @Test func tamperedAndForeignEventsAreRejected() async throws {
   let a = MeshNode(deviceId: "a", incidentId: "inc", role: .responder, caps: .none, store: MemoryStore())
   var bad = try createEnvelope(incidentId: "inc", authorDeviceId: "x", eventType: "task.created", payload: ["taskId": "t", "approvedBy": "me"])

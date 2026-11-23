@@ -31,6 +31,7 @@ class MeshNode(
   val caps: String,
   val store: JournalStore,
   private val wantBlobs: Boolean = true,
+  private val photoHopBudget: Int = PHOTO_HOP_BUDGET,
 ) {
   private class PeerState(val link: PeerLink) {
     var info: PeerInfo? = null
@@ -41,6 +42,16 @@ class MeshNode(
   private val peers = LinkedHashMap<String, PeerState>()
   private val listeners = mutableListOf<(MeshEvent) -> Unit>()
   private val batchSize = 50
+  /** Hops from the author for photos received this session; photos already on disk count as 0. */
+  private val blobHops = HashMap<String, Int>()
+
+  /** Radio hops between this device and the author of a photo it holds (0 for its own). */
+  @Synchronized fun photoHops(hash: String): Int = blobHops[hash] ?: 0
+
+  private fun withHops(meta: BlobMeta) = meta.copy(hops = blobHops[meta.hash] ?: 0)
+
+  /** Photos at the end of their hop budget are not offered: their record is enough. */
+  private fun relayable(blobs: List<BlobMeta>) = blobs.map(::withHops).filter { it.hops!! < photoHopBudget }
 
   @Synchronized fun on(fn: (MeshEvent) -> Unit) { listeners += fn }
 
@@ -73,7 +84,7 @@ class MeshNode(
   fun connectPeer(peerId: String, link: PeerLink) {
     peers[peerId] = PeerState(link)
     link.send(WireMessage.Hello(PROTOCOL_VERSION, incidentId, deviceId, role, caps))
-    link.send(WireMessage.Inventory(store.listEventIds(), store.listBlobs()))
+    link.send(WireMessage.Inventory(store.listEventIds(), relayable(store.listBlobs())))
   }
 
   @Synchronized
@@ -122,11 +133,13 @@ class MeshNode(
     val ours = store.listEventIds()
     val oursSet = ours.toHashSet()
     val wantEvents = eventIds.filter { it !in oursSet }
-    val wantBlobHashes = if (wantBlobs) blobs.filter { store.getBlob(it.hash) == null }.map { it.hash } else emptyList()
+    val wantBlobHashes = if (wantBlobs) {
+      blobs.filter { (it.hops ?: 0) < photoHopBudget && store.getBlob(it.hash) == null }.map { it.hash }
+    } else emptyList()
     if (wantEvents.isNotEmpty() || wantBlobHashes.isNotEmpty()) peer.link.send(WireMessage.Want(wantEvents, wantBlobHashes))
     // Records first: push everything this peer is not known to hold.
     sendEvents(peer, ours.filter { it !in peer.knownEvents }.mapNotNull { store.getEvent(it) })
-    val unseen = store.listBlobs().filter { it.hash !in peer.knownBlobs }
+    val unseen = relayable(store.listBlobs()).filter { it.hash !in peer.knownBlobs }
     if (unseen.isNotEmpty()) {
       peer.knownBlobs += unseen.map { it.hash }
       peer.link.send(WireMessage.Inventory(emptyList(), unseen))
@@ -135,7 +148,7 @@ class MeshNode(
 
   private fun onWant(peer: PeerState, ids: List<String>, hashes: List<String>) {
     sendEvents(peer, ids.mapNotNull { store.getEvent(it) })
-    for (h in hashes) store.getBlob(h)?.let { (meta, data) -> peer.link.send(WireMessage.Blob(meta, data.toBase64())) }
+    for (h in hashes) store.getBlob(h)?.let { (meta, data) -> peer.link.send(WireMessage.Blob(withHops(meta), data.toBase64())) }
   }
 
   private fun onEvents(peerId: String, peer: PeerState, events: List<EventEnvelope>) {
@@ -162,11 +175,14 @@ class MeshNode(
     return fresh
   }
 
-  private fun onBlob(peerId: String, peer: PeerState, meta: BlobMeta, b64: String) {
+  private fun onBlob(peerId: String, peer: PeerState, wire: BlobMeta, b64: String) {
+    val meta = wire.withoutHops()
+    val hops = (wire.hops ?: 0) + 1
     val data = b64.fromBase64() ?: return emit(MeshEvent.Rejected("blob not base64", peerId))
     if (sha256(data) != meta.hash || data.size != meta.size) return emit(MeshEvent.Rejected("blob hash mismatch", peerId))
     peer.knownBlobs += meta.hash
     val inserted = store.putBlob(meta, data)
+    if (inserted || hops < (blobHops[meta.hash] ?: Int.MAX_VALUE)) blobHops[meta.hash] = hops
     peer.link.send(WireMessage.Ack(emptyList(), listOf(meta.hash)))
     if (inserted) { emit(MeshEvent.Blob(meta, peerId)); announce(meta, except = peerId) }
   }
@@ -196,10 +212,12 @@ class MeshNode(
   }
 
   private fun announce(meta: BlobMeta, except: String?) {
+    val wire = withHops(meta)
+    if (wire.hops!! >= photoHopBudget) return
     for ((id, p) in peers) {
       if (id == except || p.info?.compatible != true || meta.hash in p.knownBlobs) continue
       p.knownBlobs += meta.hash
-      p.link.send(WireMessage.Inventory(emptyList(), listOf(meta)))
+      p.link.send(WireMessage.Inventory(emptyList(), listOf(wire)))
     }
   }
 }

@@ -251,3 +251,33 @@ test('a new demo run tells every device the run id and restores the starting lay
   sim.join({ id: 'c' }, (o) => late.push(o));
   assert.deepEqual(late[0], { type: 'env', internet: false, incidentId: 'run-abc12345' });
 });
+
+test('hop budget: a record crosses five hops, its photo stops after three', async () => {
+  const sim = new RadioSim({ rangeM: 100 });
+  const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'];
+  const nodes = names.map((n) => makeNode(n));
+  nodes.forEach((n, i) => attachNode(sim, n, { x: i * 80, y: 0 })); // a line: each hears only its neighbours
+  const photo = await nodes[0].addBlob('image/jpeg', new Uint8Array([1, 2, 3, 4]));
+  const env = await nodes[0].append('observation.created', { ...note(1), kind: 'photo', evidenceHashes: [photo.hash] });
+  await settle(nodes);
+
+  for (const n of nodes) assert.deepEqual(await ids(n), [env.eventId], `${n.deviceId} has the record`);
+  const has = await Promise.all(nodes.map(async (n) => Boolean(await n.store.getBlob(photo.hash))));
+  assert.deepEqual(has, [true, true, true, true, false, false], 'photo reaches delta (3 hops), not echo');
+  assert.deepEqual(nodes.slice(0, 4).map((n) => n.photoHops(photo.hash)), [0, 1, 2, 3]);
+});
+
+test('a client that sends no hop count interoperates (counted as the author)', async () => {
+  const a = makeNode('alpha');
+  const sent: WireMessage[] = [];
+  a.connectPeer('legacy', { send: (m) => sent.push(m) });
+  a.receive('legacy', { t: 'hello', v: 1, incidentId: INCIDENT, deviceId: 'legacy', role: 'responder', caps: 'none' });
+  const data = new Uint8Array([9, 9, 9]);
+  const { sha256, bytesToBase64 } = await import('@beacongrid/mesh-core');
+  const meta = { hash: await sha256(data), mime: 'image/jpeg', size: 3 };
+  a.receive('legacy', { t: 'inventory', eventIds: [], blobs: [meta] });
+  a.receive('legacy', { t: 'blob', meta, dataB64: bytesToBase64(data) });
+  await a.idle();
+  assert.ok(sent.some((m) => m.t === 'want' && m.blobHashes.includes(meta.hash)));
+  assert.equal(a.photoHops(meta.hash), 1);
+});

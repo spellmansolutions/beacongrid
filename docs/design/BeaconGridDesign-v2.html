@@ -218,7 +218,7 @@ fixtures/               demo incident, public-domain photos, ATTRIBUTION.md</pre
 <li>Hello: protocol version, incident ID, device ID, role.</li>
 <li>Inventory: compact list of event IDs each side holds.</li>
 <li>Records first: missing event envelopes, human-authored alerts before the rest.</li>
-<li>Media later: thumbnails, then full photos, by link budget.</li>
+<li>Media later: full photos, within a hop budget (built: a photo relays at most 3 radio hops from its author; records go any distance).</li>
 <li>Acknowledge and persist checkpoints. Replays are harmless: events are keyed by content hash.</li>
 </ol>
 <pre>LOCAL_ONLY → PEER_RECEIVED → GATEWAY_QUEUED → CLOUD_ACCEPTED
@@ -270,7 +270,7 @@ fixtures/               demo incident, public-domain photos, ATTRIBUTION.md</pre
 <tr><th>#</th><th>Stretch goal</th><th>Helps</th><th>Cost</th><th>Hooks into</th></tr>
 <tr><td>S1</td><td>Verify and film the Android on-device path on a Gemini Nano 4 phone, if one becomes available</td><td>Multi-platform; Best Android</td><td>½ day</td><td>Android inference router</td></tr>
 <tr><td>S2</td><td>Nearby Connections on two real phones</td><td>Tech; authenticity</td><td>½ day</td><td>MeshTransport</td></tr>
-<tr><td>S3</td><td>Multi-hop store-and-forward with hop budget and TTL, visible in RadioSim</td><td>Tech; idea</td><td>½ day</td><td>mesh envelope</td></tr>
+<tr><td>S3</td><td>Multi-hop store-and-forward with hop budget and TTL, visible in RadioSim. <strong>Built 23 Nov:</strong> photo hop budget (3) on all three platforms, tested; hop count shown in Command's evidence panel. TTL not built.</td><td>Tech; idea</td><td>½ day</td><td>mesh envelope</td></tr>
 <tr><td>S4</td><td>Offline incident briefing: on-device summary of the local journal for a team lead</td><td>Hybrid depth</td><td>½ day</td><td>inference router</td></tr>
 <tr><td>S5</td><td>Contradiction detection (incompatible route states) in the lead workspace</td><td>Impact; idea</td><td>½ day</td><td>Command web</td></tr>
 <tr><td>S6</td><td>Signed envelopes (Ed25519, key in Keystore) and a tamper flag at HQ</td><td>Tech; trust</td><td>½ day</td><td><code>signature</code> field</td></tr>

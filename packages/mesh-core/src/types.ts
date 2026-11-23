@@ -42,6 +42,21 @@ export interface BlobMeta {
   size: number;
 }
 
+/**
+ * A photo as announced on the wire: how many radio hops it is from the device that took it.
+ * Optional, so older clients interoperate (missing means 0). Not part of any hash.
+ */
+export interface WireBlobMeta extends BlobMeta {
+  hops?: number;
+}
+
+/**
+ * Records travel any distance; a photo is relayed at most this many radio hops from its author.
+ * Beyond that only its record moves, and the photo reaches Command through the cloud instead,
+ * so one 4 MB photo cannot flood a large mesh.
+ */
+export const PHOTO_HOP_BUDGET = 3;
+
 export interface AiObservationOutput {
   category: string;
   tags: string[];
@@ -64,7 +79,7 @@ export interface HelloMsg {
 export interface InventoryMsg {
   t: 'inventory';
   eventIds: string[];
-  blobs: BlobMeta[];
+  blobs: WireBlobMeta[];
 }
 export interface WantMsg {
   t: 'want';
@@ -77,7 +92,7 @@ export interface EventsMsg {
 }
 export interface BlobMsg {
   t: 'blob';
-  meta: BlobMeta;
+  meta: WireBlobMeta;
   dataB64: string;
 }
 export interface AckMsg {

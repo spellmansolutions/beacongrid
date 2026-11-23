@@ -2,14 +2,30 @@ package org.beacongrid.mesh
 
 import java.util.Base64
 
-data class BlobMeta(val hash: String, val mime: String, val size: Int) {
-  fun toJson(): Json = Json.obj("hash" to Json.of(hash), "mime" to Json.of(mime), "size" to Json.of(size))
+/**
+ * A photo's metadata. [hops] is only set on the wire: radio hops from the device that took it
+ * (missing means 0, so older clients interoperate). It is never stored and never hashed.
+ */
+data class BlobMeta(val hash: String, val mime: String, val size: Int, val hops: Int? = null) {
+  fun toJson(): Json = if (hops == null) {
+    Json.obj("hash" to Json.of(hash), "mime" to Json.of(mime), "size" to Json.of(size))
+  } else {
+    Json.obj("hash" to Json.of(hash), "mime" to Json.of(mime), "size" to Json.of(size), "hops" to Json.of(hops))
+  }
+
+  fun withoutHops() = copy(hops = null)
 
   companion object {
     fun fromJson(j: Json): BlobMeta? =
-      BlobMeta(j["hash"]?.string ?: return null, j["mime"]?.string ?: return null, j["size"]?.long?.toInt() ?: return null)
+      BlobMeta(
+        j["hash"]?.string ?: return null, j["mime"]?.string ?: return null, j["size"]?.long?.toInt() ?: return null,
+        j["hops"]?.long?.toInt()?.takeIf { it >= 0 },
+      )
   }
 }
+
+/** Records travel any distance; a photo is relayed at most this many radio hops from its author. */
+const val PHOTO_HOP_BUDGET = 3
 
 /** RescueMesh wire protocol (same messages as packages/mesh-core/src/types.ts). */
 sealed interface WireMessage {

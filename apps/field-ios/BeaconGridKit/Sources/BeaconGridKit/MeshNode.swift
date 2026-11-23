@@ -33,6 +33,9 @@ public actor MeshNode {
   public nonisolated let caps: ModelCaps
   public nonisolated let store: any JournalStore
   private let wantBlobs: Bool
+  private let hopBudget: Int
+  /// Hops from the author for photos received this session; photos already on disk count as 0.
+  private var blobHops: [String: Int] = [:]
 
   private struct PeerState {
     var link: PeerLink
@@ -45,13 +48,14 @@ public actor MeshNode {
   private var listeners: [UUID: @Sendable (MeshEvent) -> Void] = [:]
   private let batchSize = 50
 
-  public init(deviceId: String, incidentId: String, role: Role, caps: ModelCaps, store: any JournalStore, wantBlobs: Bool = true) {
+  public init(deviceId: String, incidentId: String, role: Role, caps: ModelCaps, store: any JournalStore, wantBlobs: Bool = true, hopBudget: Int = photoHopBudget) {
     self.deviceId = deviceId
     self.incidentId = incidentId
     self.role = role
     self.caps = caps
     self.store = store
     self.wantBlobs = wantBlobs
+    self.hopBudget = hopBudget
   }
 
   @discardableResult
@@ -90,7 +94,7 @@ public actor MeshNode {
   public func connectPeer(_ peerId: String, link: PeerLink) async {
     peers[peerId] = PeerState(link: link)
     link.send(.hello(v: protocolVersion, incidentId: incidentId, deviceId: deviceId, role: role, caps: caps))
-    link.send(.inventory(eventIds: await store.listEventIds(), blobs: await store.listBlobs()))
+    link.send(.inventory(eventIds: await store.listEventIds(), blobs: relayable(await store.listBlobs())))
   }
 
   public func disconnectPeer(_ peerId: String) {
@@ -132,7 +136,9 @@ public actor MeshNode {
     let wantEvents = eventIds.filter { !oursSet.contains($0) }
     var wantBlobHashes: [String] = []
     if wantBlobs {
-      for b in blobs where await store.getBlob(b.hash) == nil { wantBlobHashes.append(b.hash) }
+      for b in blobs where (b.hops ?? 0) < hopBudget {
+        if await store.getBlob(b.hash) == nil { wantBlobHashes.append(b.hash) }
+      }
     }
     guard let link = peers[peerId]?.link else { return }
     if !wantEvents.isEmpty || !wantBlobHashes.isEmpty { link.send(.want(eventIds: wantEvents, blobHashes: wantBlobHashes)) }
@@ -144,7 +150,7 @@ public actor MeshNode {
     }
     sendEvents(peerId, toPush)
 
-    let unseen = await store.listBlobs().filter { peers[peerId]?.knownBlobs.contains($0.hash) == false }
+    let unseen = relayable(await store.listBlobs()).filter { peers[peerId]?.knownBlobs.contains($0.hash) == false }
     if !unseen.isEmpty {
       peers[peerId]?.knownBlobs.formUnion(unseen.map(\.hash))
       peers[peerId]?.link.send(.inventory(eventIds: [], blobs: unseen))
@@ -156,7 +162,7 @@ public actor MeshNode {
     for id in ids { if let e = await store.getEvent(id) { events.append(e) } }
     sendEvents(peerId, events)
     for h in hashes {
-      if let b = await store.getBlob(h) { peers[peerId]?.link.send(.blob(meta: b.meta, dataB64: b.data.base64EncodedString())) }
+      if let b = await store.getBlob(h) { peers[peerId]?.link.send(.blob(meta: withHops(b.meta), dataB64: b.data.base64EncodedString())) }
     }
   }
 
@@ -197,11 +203,14 @@ public actor MeshNode {
     return fresh
   }
 
-  private func onBlob(_ peerId: String, _ meta: BlobMeta, _ b64: String) async {
+  private func onBlob(_ peerId: String, _ wire: BlobMeta, _ b64: String) async {
+    let meta = wire.withoutHops
+    let hops = max(wire.hops ?? 0, 0) + 1
     guard let data = Data(base64Encoded: b64) else { return emit(.rejected(reason: "blob not base64", from: peerId)) }
     guard sha256(data) == meta.hash, data.count == meta.size else { return emit(.rejected(reason: "blob hash mismatch", from: peerId)) }
     peers[peerId]?.knownBlobs.insert(meta.hash)
     let inserted = (try? await store.putBlob(meta, data)) ?? false
+    if inserted || hops < (blobHops[meta.hash] ?? .max) { blobHops[meta.hash] = hops }
     peers[peerId]?.link.send(.ack(eventIds: [], blobHashes: [meta.hash]))
     if inserted {
       emit(.blob(meta, from: peerId))
@@ -237,10 +246,24 @@ public actor MeshNode {
     }
   }
 
+  /// Radio hops between this device and the author of a photo it holds (0 for its own).
+  public func photoHops(_ hash: String) -> Int { blobHops[hash] ?? 0 }
+
+  private func withHops(_ meta: BlobMeta) -> BlobMeta {
+    BlobMeta(hash: meta.hash, mime: meta.mime, size: meta.size, hops: blobHops[meta.hash] ?? 0)
+  }
+
+  /// Photos at the end of their hop budget are not offered: their record is enough.
+  private func relayable(_ blobs: [BlobMeta]) -> [BlobMeta] {
+    blobs.map(withHops).filter { ($0.hops ?? 0) < hopBudget }
+  }
+
   private func announce(_ meta: BlobMeta, except: String?) {
+    let wire = withHops(meta)
+    guard (wire.hops ?? 0) < hopBudget else { return }
     for (id, p) in peers where id != except && p.info?.compatible == true && !p.knownBlobs.contains(meta.hash) {
       peers[id]?.knownBlobs.insert(meta.hash)
-      p.link.send(.inventory(eventIds: [], blobs: [meta]))
+      p.link.send(.inventory(eventIds: [], blobs: [wire]))
     }
   }
 }
