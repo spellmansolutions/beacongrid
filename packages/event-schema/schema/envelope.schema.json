@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beacongrid.example/schema/envelope.schema.json",
+  "title": "BeaconGrid event envelope",
+  "description": "Immutable event exchanged over RescueMesh and uploaded to Firestore. contentHash is sha256 over the canonical JSON (RFC 8785 style, integers only) of the envelope without contentHash and signature.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "eventId",
+    "incidentId",
+    "eventType",
+    "authorDeviceId",
+    "occurredAt",
+    "recordedAt",
+    "payload",
+    "contentHash",
+    "signature"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "eventId": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+    "incidentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "eventType": {
+      "type": "string",
+      "enum": [
+        "observation.created",
+        "observation.confirmed",
+        "ai.suggestion",
+        "sync.cloud_accepted",
+        "lead.proposed",
+        "lead.disposition",
+        "task.created",
+        "task.status"
+      ]
+    },
+    "authorDeviceId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "recordedAt": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" },
+    "contentHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "signature": { "type": ["string", "null"] }
+  }
+}

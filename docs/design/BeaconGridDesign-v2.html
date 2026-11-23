@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BeaconGrid — Design v2</title>
+<style>
+:root{
+  --bg:#0b1420;--panel:#142438;--panel-2:#1b2f46;--ink:#e9f2fa;--muted:#b3c4d3;--line:#2f4b64;
+  --accent:#5fe0c7;--gold:#ffc46b;--warn-bg:#322c25;--ok:#7be0a4;--bad:#ff9d9d;--code:#b4f0d9;--pre:#09111c;
+}
+@media (prefers-color-scheme: light){
+  :root:not([data-theme="dark"]){
+    --bg:#f6f8fa;--panel:#ffffff;--panel-2:#eef3f7;--ink:#13202d;--muted:#465a6c;--line:#c5d2dd;
+    --accent:#0b6b5c;--gold:#8a5a00;--warn-bg:#fff4dd;--ok:#12683a;--bad:#a32020;--code:#0b5a4d;--pre:#eef3f7;
+  }
+}
+:root[data-theme="light"]{
+  --bg:#f6f8fa;--panel:#ffffff;--panel-2:#eef3f7;--ink:#13202d;--muted:#465a6c;--line:#c5d2dd;
+  --accent:#0b6b5c;--gold:#8a5a00;--warn-bg:#fff4dd;--ok:#12683a;--bad:#a32020;--code:#0b5a4d;--pre:#eef3f7;
+}
+*{box-sizing:border-box}
+html{font-size:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.65 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:68rem;margin:auto;padding:clamp(1.5rem,4vw,3rem) clamp(1rem,3vw,1.75rem) 6rem}
+h1{font-size:clamp(2rem,4vw,3rem);line-height:1.12;margin:.4em 0;text-wrap:balance}
+h2{font-size:clamp(1.4rem,2.4vw,1.8rem);margin:2.2em 0 .6em;border-bottom:1px solid var(--line);padding-bottom:.35em;text-wrap:balance}
+h3{font-size:clamp(1.1rem,1.6vw,1.25rem);color:var(--accent);margin:1.6em 0 .4em}
+p,li{max-width:80ch}
+a{color:var(--accent)}
+.eyebrow{color:var(--accent);letter-spacing:.12em;text-transform:uppercase;font-weight:700;font-size:.875rem}
+.lead{font-size:clamp(1.1rem,1.8vw,1.3rem);color:var(--muted)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:.8rem;padding:1.25rem;margin:1.1rem 0}
+.callout{border-left:.25rem solid var(--gold);padding:.7rem 1.1rem;background:var(--warn-bg);border-radius:0 .5rem .5rem 0;margin:1.1rem 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.9rem}
+.grid .card{margin:0}
+.tablewrap{overflow-x:auto;margin:1.1rem 0}
+table{width:100%;border-collapse:collapse;font-size:.9375rem;min-width:34rem}
+td,th{border:1px solid var(--line);padding:.6rem .7rem;text-align:left;vertical-align:top}
+th{background:var(--panel-2)}
+pre{background:var(--pre);border:1px solid var(--line);padding:1.1rem;overflow:auto;border-radius:.6rem;font-size:.875rem;line-height:1.5}
+code{color:var(--code);font-size:.92em}
+.tag{display:inline-block;border:1px solid var(--accent);color:var(--accent);border-radius:99rem;padding:.15rem .75rem;margin:0 .4rem .4rem 0;font-size:.875rem}
+.small{font-size:.875rem;color:var(--muted)}
+.ok{color:var(--ok);font-weight:600}.bad{color:var(--bad);font-weight:600}.unk{color:var(--gold);font-weight:600}
+svg{max-width:100%;height:auto}
+svg text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+@media print{:root{--bg:#fff;--panel:#f5f7f9;--panel-2:#e6ebf0;--ink:#111;--muted:#444;--line:#bbb;--accent:#155;--gold:#754c00;--warn-bg:#fff4dd;--code:#064;--pre:#f5f7f9}main{padding:10mm}h2{break-after:avoid}.card,pre,table{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+
+<div class="eyebrow">Yakware · Design v2 · 23 November 2026 · for #BuildHybridAI 2026</div>
+<h1>BeaconGrid</h1>
+<p class="lead">When the network dies, the nearest device with a model keeps responders working. When it returns, the cloud checks that work.</p>
+<span class="tag">Android field</span><span class="tag">iOS field</span><span class="tag">Command web (Chrome)</span><span class="tag">RescueMesh sync</span><span class="tag">Firebase AI Logic hybrid</span>
+
+<div class="callout"><strong>Safety boundary:</strong> prototype and decision-support only. Not certified for emergency dispatch, rescue navigation, medical triage, structural assessment or life-critical command. All incident data in the demo is simulated. Qualified responders keep decision authority; AI never changes verification state or dispatches a task.</div>
+
+<h2>0. What changed from v1</h2>
+<div class="tablewrap"><table>
+<tr><th>v1.0</th><th>v2</th><th>Why</th></tr>
+<tr><td>The mesh is the hero; AI is one gated adapter on Android</td><td>Hybrid inference is the product: six routed AI patterns across three platforms</td><td>A quarter of the score is "how effectively does it use Firebase AI Logic hybrid inference"; another quarter is "creative, non-obvious use"</td></tr>
+<tr><td>Cloud synthesis in Cloud Functions / Cloud Run</td><td>All AI runs in the clients through Firebase AI Logic</td><td>The rules require AI Logic "imported and actually called" at runtime; a server calling Gemini directly is not AI Logic</td></tr>
+<tr><td>Custom service tier</td><td>No server. Auth, Firestore, Storage, App Check, Remote Config, Hosting</td><td>One person, seven days; and the rules name those products</td></tr>
+<tr><td>Nearby Connections only</td><td>One protocol, two transports: RadioSim (emulators and simulator) and Nearby (real phones)</td><td>Testable and filmable on simulators; iOS can join the mesh</td></tr>
+<tr><td>8-day plan, everything "must"</td><td>7-day plan: a demo spine plus a ranked stretch backlog (S1–S14)</td><td>Deadline is Mon 30 Nov, 2:00 PM PT</td></tr>
+<tr><td>Assumed on-device speech, multi-image, long output might exist</td><td>Designed inside the documented SDK limits</td><td>Single turn, one image, ~4,000 tokens, short output</td></tr>
+<tr><td>Submission mechanics left open</td><td>Submission checklist, video script and judge access defined</td><td>Stage one is pass/fail on requirements</td></tr>
+<tr><td>Two names (BeaconGrid / RescueMesh)</td><td>Product is <strong>BeaconGrid</strong>; RescueMesh is its sync layer</td><td>One name for the video and the Devpost page</td></tr>
+</table></div>
+
+<h2>1. Problem, audience, promise</h2>
+<p><strong>Audience:</strong> volunteer community response teams doing neighbourhood damage assessment in the first 72 hours after an earthquake, flood or storm, and the coordinator they report to.</p>
+<p><strong>Problem:</strong> in exactly those hours, mobile networks are down or congested. Observations stay on individual phones or paper, arrive late and duplicated, and the coordinator cannot tell a fresh confirmed report from a stale rumour.</p>
+<p><strong>Promise:</strong> no observation lost, no AI guess silently promoted to fact, no task issued without attributable evidence and a named human.</p>
+<p class="small">To do before the video: source two or three real, citable figures (network outage duration after recent disasters; size of volunteer response programmes). None are asserted here.</p>
+
+<h2>2. Competition fit</h2>
+<h3>Official rules, as read from the Devpost rules page on 23 Nov 2026</h3>
+<ul>
+<li><strong>Deadline:</strong> Mon 30 Nov 2026, 2:00 PM PT. Judging 10–16 Dec. Winners around 21 Dec.</li>
+<li><strong>Prizes:</strong> Grand $10,000; 1st runner-up $7,000; 2nd runner-up $4,000; Best iOS, Best Android, Best Web/Chrome $3,000 each. One submission can win a Grand prize and one "Best of".</li>
+<li><strong>Platforms:</strong> at least one of Web/Chrome (Gemini Nano 4), Android (Gemini Nano 4), iOS (Apple Foundation Models), all through Firebase AI Logic. "Multi-platform solution is preferred."</li>
+<li><strong>Required:</strong> App Check (debug tokens accepted); public GitHub or GitLab repo with an open-source licence visible in About (Apache preferred); YouTube video of at most 3 minutes showing the app working on its platforms; English; a description of how AI Logic is used; a summary of what was built in the period.</li>
+<li><strong>Encouraged:</strong> hosted project URL or test build; Firebase agent skills.</li>
+<li><strong>Forbidden:</strong> secrets or PII in the repo or form; third-party logos; commits after the deadline are not evaluated.</li>
+</ul>
+<h3>How each criterion is addressed (equal weight, 1–5 each)</h3>
+<div class="tablewrap"><table>
+<tr><th>Criterion</th><th>Judges ask</th><th>What we show</th></tr>
+<tr><td>Technological implementation</td><td>How well built; how effectively hybrid inference is used</td><td>A three-tier inference router (this device, a capable mesh peer, cloud) with a visible policy; the route of every answer on screen; real offline operation; mesh convergence tests</td></tr>
+<tr><td>Design</td><td>A complete, coherent product, not a proof of concept</td><td>Capture → mesh → HQ → lead → task → back to the field, end to end, with a seeded demo incident judges can open</td></tr>
+<tr><td>Potential impact</td><td>Real problem, real audience, credible case</td><td>One named audience, cited figures, a safety boundary, and honest "designed, not shipped" limits</td></tr>
+<tr><td>Quality of the idea</td><td>Creative, non-obvious use of AI Logic</td><td>Inference that follows the mesh to the nearest capable device; on-device AI as mesh compression; cloud as a second opinion on the device's work; on-device as a privacy gate</td></tr>
+</table></div>
+
+<h2>3. Hybrid inference design</h2>
+<svg viewBox="0 0 920 300" role="img" aria-label="Flow: field phones capture notes and photos, records cross the mesh to a staging-post laptop where Chrome tags photos on-device, the gateway uploads to Firebase, and Command web runs cloud second opinion and correlation">
+<rect x="1" y="1" width="918" height="298" rx="12" fill="none" stroke="currentColor" opacity=".35"/>
+<g font-size="13" fill="currentColor">
+<rect x="20" y="60" width="170" height="150" rx="10" fill="none" stroke="currentColor"/>
+<text x="34" y="84" font-weight="700">Field phones</text>
+<text x="34" y="108">iPhone: note →</text>
+<text x="34" y="130">record, on-device</text>
+<text x="34" y="152">Android: photo, no</text>
+<text x="34" y="174">local model</text>
+<text x="34" y="198" font-weight="700">ON_DEVICE (text)</text>
+<rect x="250" y="60" width="170" height="150" rx="10" fill="none" stroke="currentColor"/>
+<text x="264" y="84" font-weight="700">RescueMesh</text>
+<text x="264" y="108">record hops now</text>
+<text x="264" y="130">photo follows later</text>
+<text x="264" y="152">dedup by hash</text>
+<text x="264" y="198">no internet</text>
+<rect x="480" y="60" width="170" height="150" rx="10" fill="none" stroke="currentColor"/>
+<text x="494" y="84" font-weight="700">Staging-post laptop</text>
+<text x="494" y="108">Command web, offline</text>
+<text x="494" y="130">Chrome tags the photo</text>
+<text x="494" y="152">for the phone that</text>
+<text x="494" y="174">could not</text>
+<text x="494" y="198" font-weight="700">ON_DEVICE (image)</text>
+<rect x="710" y="60" width="190" height="150" rx="10" fill="none" stroke="currentColor"/>
+<text x="724" y="84" font-weight="700">Uplink returns</text>
+<text x="724" y="108">Firebase sync</text>
+<text x="724" y="130">cloud second opinion</text>
+<text x="724" y="152">cloud correlation</text>
+<text x="724" y="174">commander approves</text>
+<text x="724" y="198" font-weight="700">IN_CLOUD</text>
+<text x="20" y="250">A human confirms every suggestion. A commander approves every task. The approved task returns the same way.</text>
+<text x="20" y="274">Every AI output records which model answered and where.</text>
+</g>
+<g stroke="currentColor" stroke-width="2" fill="none"><path d="M190 135H246M420 135H476M650 135H706"/><path d="M238 129l8 6-8 6M468 129l8 6-8 6M698 129l8 6-8 6"/></g>
+</svg>
+
+<h3>Six routed patterns</h3>
+<div class="tablewrap"><table>
+<tr><th>Pattern</th><th>Platform</th><th>Mode</th><th>What it does</th></tr>
+<tr><td><strong>Inference follows the mesh</strong></td><td>Any phone → Command web in Chrome</td><td><code>PREFER_ON_DEVICE</code> on the peer</td><td>A phone with no local model sends its photo over the mesh. The first model-capable node it reaches (the staging-post laptop running Command web) tags it with Gemini Nano in Chrome, still without internet, and the suggestion syncs back to the author to confirm. The record names which device and model did the work.</td></tr>
+<tr><td><strong>AI as mesh compression</strong></td><td>iOS field</td><td>on-device first</td><td>Apple Foundation Models turns a typed or dictated note into a compact structured record (target under 400 bytes) that crosses a low-bandwidth mesh immediately. Photos follow when a link allows.</td></tr>
+<tr><td><strong>On-device privacy gate</strong></td><td>iOS field</td><td>on-device only</td><td>Classifies whether a note mentions a person. Person-related records are held locally and are never sent to a cloud model or a peer without an explicit human release.</td></tr>
+<tr><td><strong>Degraded-HQ triage</strong></td><td>Command web</td><td><code>PREFER_ON_DEVICE</code></td><td>Normalises and summarises single reports with Gemini Nano in Chrome, so the staging post and HQ keep working when the uplink is down.</td></tr>
+<tr><td><strong>Cloud second opinion</strong></td><td>Command web</td><td><code>ONLY_IN_CLOUD</code></td><td>When the uplink returns, cloud Gemini reads each photo at full resolution. Any disagreement with the on-device tags raises a human-review flag showing both answers.</td></tr>
+<tr><td><strong>Cross-report correlation</strong></td><td>Command web</td><td><code>ONLY_IN_CLOUD</code></td><td>Proposes that reports are related, citing observation IDs, contradictions and unknowns. Needs context only cloud has.</td></tr>
+</table></div>
+<p>The Android app calls Firebase AI Logic with <code>PREFER_ON_DEVICE</code> too. On a Gemini Nano 4 phone it would answer on-device; on the hardware we have it honestly reports "no local model", uses cloud when online, and hands the photo to the mesh when offline. Verifying the Android on-device path on a supported phone is stretch S1.</p>
+
+<h3>Inference router</h3>
+<p>One small module per platform decides the route for each task from four inputs: connectivity, model availability, the record's privacy class, and the policy in Remote Config. There are three tiers: this device, a capable peer on the mesh, and cloud. It never blocks capture: a draft is saved before any model is asked.</p>
+<div class="tablewrap"><table>
+<tr><th>Task</th><th>Online, model present</th><th>Offline, model present</th><th>Online, no model</th><th>Offline, no model</th></tr>
+<tr><td>Capture tags</td><td>On-device</td><td>On-device</td><td>Cloud</td><td>Manual tags now; a capable mesh peer tags it on-device</td></tr>
+<tr><td>Privacy gate</td><td>On-device</td><td>On-device</td><td>Human classifies; never cloud, never a peer</td><td>Human classifies</td></tr>
+<tr><td>Second opinion</td><td>Cloud</td><td>Queued</td><td>Cloud</td><td>Queued</td></tr>
+<tr><td>HQ single-report triage</td><td>On-device (Chrome)</td><td>On-device (Chrome)</td><td>Cloud</td><td>Manual</td></tr>
+<tr><td>Correlation</td><td>Cloud</td><td>Deterministic clustering only</td><td>Cloud</td><td>Deterministic clustering only</td></tr>
+</table></div>
+<p><strong>Provenance:</strong> every AI output stores the route (<code>response.inferenceSource</code>: <code>ON_DEVICE</code> or <code>IN_CLOUD</code>; on iOS, <code>rawResponse.modelVersion</code>), the prompt template version and the time. The UI shows it as a badge beside every suggestion.</p>
+<p><strong>Remote Config keys:</strong> <code>route_capture_tags</code>, <code>route_hq_triage</code>, <code>cloud_model</code>, <code>ondevice_model_tier</code>, <code>prompt_version_*</code>, <code>taxonomy_version</code>, <code>ai_enabled</code> (kill switch), and one <code>feature_*</code> flag per stretch goal.</p>
+
+<h3>Designed inside the documented limits</h3>
+<div class="tablewrap"><table>
+<tr><th>Platform</th><th>On-device supports</th><th>On-device does not support</th><th>Design response</th></tr>
+<tr><td>Android (Gemini Nano via ML Kit Prompt API)</td><td>Single turn; text or text + one Bitmap; JSON and enum output; streaming</td><td>Chat, function calling, audio, video, PDF, more than one image. About 4,000 tokens per request; keep output under about 256 tokens. Foreground only. English and Korean validated. No automatic model download.</td><td>Strict enum schema; explicit model status and download screen (<code>FirebaseAIOnDevice.checkStatus()</code>, <code>download()</code>); <code>warmUp()</code> when Capture opens; handle <code>BUSY</code> and battery-quota errors by falling back to manual</td></tr>
+<tr><td>iOS (Apple Foundation Models)</td><td>Text; streaming; structured output and function calling (Firebase docs "coming soon")</td><td>Images, audio, video, PDF. 4,096 tokens. Foreground only. The app cannot trigger the model download.</td><td>Notes only on-device; photos are tagged by cloud when connected. Check <code>SystemLanguageModel.default.availability</code> and show the reason when unavailable.</td></tr>
+<tr><td>Web (Chrome Prompt API)</td><td>Single turn; text or text + PNG/JPEG; JSON and enum output; streaming. 9,216 tokens.</td><td>Chat, tools, audio, video, PDF. Desktop Chrome 139+ only; not Chrome on Android. Multimodal needs a Chrome flag today.</td><td>Command web targets desktop Chrome; <code>initializeDeviceModel()</code> on first click; clear "model downloading" state</td></tr>
+</table></div>
+<p>Speech is a capture convenience, not part of the AI story: on-device audio input is unsupported on all three platforms. Voice notes (stretch S10) are stored offline and transcribed by cloud after reconnect.</p>
+
+<h3>On-device output contract</h3>
+<pre>{
+  "category": "access_obstruction",        // enum, 12 values
+  "tags": ["debris", "roadway_obstruction"], // enum, max 4
+  "accessState": "blocked",                // open | partial | blocked | unknown
+  "summary": "Debris across north entrance", // max 120 characters
+  "mentionsPerson": false,                 // drives the privacy gate
+  "needsHumanReview": false
+}</pre>
+<p>Tags describe visible phenomena only (debris, water, smoke, fire, utility line, roadway obstruction, structural damage observed, vehicle, signage, equipment, unknown). Medical need and "person last seen" are human-entered only. The model never produces coordinates, names, counts or route safety.</p>
+
+<h2>4. Product experience</h2>
+<div class="grid">
+<div class="card"><h3>Field app (Android, iOS)</h3><p>Four tabs: <strong>Capture</strong>, <strong>Map</strong>, <strong>Tasks</strong>, <strong>Mesh</strong>. Capture saves a durable draft first, then offers AI suggestions marked with their route. Confirm, edit or dismiss; an urgent report can be sent without waiting. Each record shows three delivery states: on this device, received by a peer, accepted by HQ.</p></div>
+<div class="card"><h3>Command web</h3><p>Incident map, observation queue, evidence inspector, lead workspace, task board. Each lead shows original records, supporting and contradicting evidence, both AI answers where they differ, and a human disposition control. Event time and receipt time are always shown separately.</p></div>
+<div class="card"><h3>RadioSim view</h3><p>A live picture of which devices can hear which. Drag nodes apart to break links; watch records queue and converge. Used for tests and for the video, and labelled as simulated radio.</p></div>
+</div>
+<p>Web styling: rem sizing on a 100% root, fluid <code>clamp()</code> headings, WCAG AA contrast, layout that works at phone width.</p>
+
+<h2>5. Architecture</h2>
+<pre>apps/field-android/     Kotlin, Compose, Room journal, firebase-ai + firebase-ai-ondevice, MeshTransport
+apps/field-ios/         SwiftUI, FirebaseAILogic (SPM), HybridModel(primary: system, secondary: cloud)
+apps/command-web/       React + TypeScript + Vite, MapLibre, Firebase JS SDK (AI Logic hybrid in Chrome)
+packages/event-schema/  JSON Schema and fixtures shared by all three
+tools/radiosim/         Node WebSocket radio simulator and topology view
+infra/firebase/         firestore.rules, storage.rules, indexes, Remote Config template, emulator config
+fixtures/               demo incident, public-domain photos, ATTRIBUTION.md</pre>
+<h3>Firebase products and what each does</h3>
+<div class="tablewrap"><table>
+<tr><th>Product</th><th>Use</th></tr>
+<tr><td>AI Logic</td><td>Every model call on every platform, on-device and cloud</td></tr>
+<tr><td>App Check</td><td>Protects AI Logic and Firestore. Play Integrity, App Attest and reCAPTCHA Enterprise in release builds; debug provider on emulators and simulators; limited-use tokens for AI calls</td></tr>
+<tr><td>Authentication</td><td>Anonymous sign-in upgraded by a demo incident invite code; role stored in the membership document</td></tr>
+<tr><td>Firestore</td><td><code>incidents/{id}/{members, observations, evidence, leads, tasks, events}</code>. Security rules check membership and role. Offline cache is a convenience; the local journal is the source of truth for capture.</td></tr>
+<tr><td>Cloud Storage</td><td>Original photos and thumbnails (needs the Blaze plan; fallback is downscaled images in Firestore)</td></tr>
+<tr><td>Remote Config</td><td>Routing policy, model names, prompt versions, taxonomy, feature flags, kill switch</td></tr>
+<tr><td>Hosting</td><td>Command web at a public URL for judges</td></tr>
+</table></div>
+<p><strong>No custom server and no Flutter.</strong> Firebase documents hybrid inference for Kotlin, Swift and JavaScript only; the Dart package does not mention it. Authorisation that would have needed a server lives in security rules.</p>
+
+<h2>6. RescueMesh</h2>
+<p>Store-and-forward sync of immutable events between trusted devices. One protocol, two transports behind a <code>MeshTransport</code> interface.</p>
+<div class="grid">
+<div class="card"><h3>RadioSimTransport</h3><p>Each emulator or simulator opens a WebSocket to <code>tools/radiosim</code>, which decides who is in range. Android emulators and the iOS simulator share one mesh; topologies are scriptable for tests.</p></div>
+<div class="card"><h3>NearbyTransport (stretch S2)</h3><p>Nearby Connections on two physical Android phones in airplane mode, for one authentic shot.</p></div>
+</div>
+<h3>Exchange</h3>
+<ol>
+<li>Hello: protocol version, incident ID, device ID, role.</li>
+<li>Inventory: compact list of event IDs each side holds.</li>
+<li>Records first: missing event envelopes, human-authored alerts before the rest.</li>
+<li>Media later: thumbnails, then full photos, by link budget.</li>
+<li>Acknowledge and persist checkpoints. Replays are harmless: events are keyed by content hash.</li>
+</ol>
+<pre>LOCAL_ONLY → PEER_RECEIVED → GATEWAY_QUEUED → CLOUD_ACCEPTED
+                                            ↘ REJECTED</pre>
+<p>Peer receipt is not proof that HQ has the record. The field app shows how many records exist on only one device and when HQ was last reached.</p>
+
+<h2>7. Event envelope</h2>
+<pre>{
+  "schemaVersion": 2,
+  "eventId": "01J...ULID",
+  "incidentId": "demo-quake-001",
+  "eventType": "observation.created",
+  "authorDeviceId": "alpha-02",
+  "occurredAt": "2026-11-28T14:23:00Z",
+  "recordedAt": "2026-11-28T14:23:05Z",
+  "payload": {
+    "observationId": "obs-001",
+    "kind": "photo",
+    "location": {"latE7": 377749000, "lonE7": -1224194000, "accuracyM": 8, "simulated": true},
+    "humanStatement": "North entrance blocked by debris",
+    "privacyClass": "general",
+    "evidenceHashes": ["sha256:..."]
+  },
+  "contentHash": "sha256:...",
+  "signature": null
+}</pre>
+<p>Everything is an event: <code>observation.created</code>, <code>ai.suggestion</code> (with route, model, prompt version, and the device that ran it), <code>observation.confirmed</code>, <code>sync.cloud_accepted</code>, <code>lead.proposed</code>, <code>lead.disposition</code>, <code>task.created</code>, <code>task.status</code>. AI output and human confirmation are separate events, so a suggestion can never overwrite what a person said. Each client derives the same view from the same set of events, whatever order they arrived in.</p>
+<p><code>contentHash</code> is SHA-256 over the canonical JSON of the envelope without <code>contentHash</code> and <code>signature</code>. Canonical JSON allows integers only, which is why coordinates travel as <code>latE7</code> and <code>lonE7</code>; shared test vectors keep the Kotlin, Swift and TypeScript implementations byte-identical.</p>
+<p>Conflict policy, kept from v1: observations and evidence are immutable and corrections append; a task without a named approver is ignored; verification needs a named human; conflicting reports are surfaced, never merged. <code>signature</code> is reserved for stretch S6.</p>
+
+<h2>8. Platforms, devices and simulators</h2>
+<p>Checked on 23 Nov 2026 against the hardware on hand.</p>
+<div class="tablewrap"><table>
+<tr><th>Target</th><th>On-device inference</th><th>Status</th><th>Role</th></tr>
+<tr><td>Desktop Chrome 155 (this workstation)</td><td>Gemini Nano via Prompt API, text + image</td><td class="unk">To confirm in the Firebase spike</td><td>Command web; on-device triage</td></tr>
+<tr><td>iOS 27.1 Simulator on the Mac mini (M2, macOS 27, Xcode 27.1)</td><td>Apple Foundation Models, text</td><td><span class="ok">Host model reports available.</span> In-simulator run still to confirm.</td><td>iOS field app; easy to film</td></tr>
+<tr><td>Android emulators (this workstation, 62 GB RAM)</td><td>None expected</td><td><span class="bad">Not supported</span> per third-party guides; Google's docs are silent</td><td>Mesh fleet; shows honest cloud fallback</td></tr>
+<tr><td>Attached phone: Nothing Phone (1), Android 15</td><td>None</td><td><span class="bad">No AICore package; not on the ML Kit device list</span></td><td>Mesh peer and Nearby shot only</td></tr>
+<tr><td>A Gemini Nano 4 phone (Pixel 10/11, Galaxy S25/S26 and others on the ML Kit list)</td><td>Gemini Nano 4, text + one image</td><td class="unk">Not available. Would need the AICore Developer Preview opt-in.</td><td>Stretch S1 if one turns up</td></tr>
+</table></div>
+<div class="callout"><strong>Decision (23 Nov): no Gemini Nano 4 phone is available.</strong> On-device image inference is shown in desktop Chrome and on-device text on iOS. The Android app ships with cloud fallback and mesh hand-off, and its on-device path is coded but unverified. The entry targets the Grand prize plus Best Web/Chrome (or Best iOS, decided at submission). The limitation became the idea: inference follows the mesh to the nearest device that has a model.</div>
+
+<h2>9. Scope</h2>
+<h3>Spine (must ship)</h3>
+<p>Command web as an offline-capable mesh node with Chrome on-device photo tagging; iOS field app with on-device note structuring and privacy gate; Android field app with photo capture, cloud fallback and mesh hand-off; offline capture to a local journal on every client; AI suggestions separate from human-confirmed fields, with route badges; idempotent mesh sync over RadioSim; gateway upload; map, queue and evidence inspector; cloud second opinion; correlation lead with citations; human-approved task returned to the field; seeded demo incident with a reset button.</p>
+<h3>Stretch backlog</h3>
+<p>Nothing from v1 is dropped. Items are ordered by judging value per hour, pulled only when the day's gate is already met, one at a time, each behind an interface or a Remote Config flag so an unfinished one can be switched off. All stretch work stops at the end of Saturday 28 Nov.</p>
+<div class="tablewrap"><table>
+<tr><th>#</th><th>Stretch goal</th><th>Helps</th><th>Cost</th><th>Hooks into</th></tr>
+<tr><td>S1</td><td>Verify and film the Android on-device path on a Gemini Nano 4 phone, if one becomes available</td><td>Multi-platform; Best Android</td><td>½ day</td><td>Android inference router</td></tr>
+<tr><td>S2</td><td>Nearby Connections on two real phones</td><td>Tech; authenticity</td><td>½ day</td><td>MeshTransport</td></tr>
+<tr><td>S3</td><td>Multi-hop store-and-forward with hop budget and TTL, visible in RadioSim</td><td>Tech; idea</td><td>½ day</td><td>mesh envelope</td></tr>
+<tr><td>S4</td><td>Offline incident briefing: on-device summary of the local journal for a team lead</td><td>Hybrid depth</td><td>½ day</td><td>inference router</td></tr>
+<tr><td>S5</td><td>Contradiction detection (incompatible route states) in the lead workspace</td><td>Impact; idea</td><td>½ day</td><td>Command web</td></tr>
+<tr><td>S6</td><td>Signed envelopes (Ed25519, key in Keystore) and a tamper flag at HQ</td><td>Tech; trust</td><td>½ day</td><td><code>signature</code> field</td></tr>
+<tr><td>S7</td><td>Offline map region pack (MapLibre, licensed prepackaged tiles)</td><td>Design</td><td>½ day</td><td>field map</td></tr>
+<tr><td>S8</td><td>Sector coverage gaps: "not observed" versus "searched and cleared"</td><td>Impact</td><td>½–1 day</td><td>Command map</td></tr>
+<tr><td>S9</td><td>Timeline replay with occurred, recorded, peer-received and cloud-accepted times</td><td>Design; audit</td><td>½ day</td><td>events collection</td></tr>
+<tr><td>S10</td><td>Voice notes: record offline, cloud transcription on reconnect</td><td>Design</td><td>½ day</td><td>capture flow</td></tr>
+<tr><td>S11</td><td>Device revocation epoch and short-lived incident invitations</td><td>Trust</td><td>½ day</td><td>members, mesh hello</td></tr>
+<tr><td>S12</td><td>After-action export (PDF, GeoJSON) with provenance chain</td><td>Impact</td><td>½ day</td><td>Command web</td></tr>
+<tr><td>S13</td><td>Encrypted journal (SQLCipher) and media cache</td><td>Trust</td><td>½ day</td><td>Room</td></tr>
+<tr><td>S14</td><td>Chrome extension side panel for analysts on the same hybrid code path</td><td>Best Web/Chrome</td><td>½ day</td><td>command-web AI module</td></tr>
+</table></div>
+<p><strong>Roadmap only, not attempted this week:</strong> PostGIS, embedding retrieval, satellite imagery, hardware radio bridges, PDF floor-plan interpretation, resource allocation, integrations with established emergency-management systems.</p>
+
+<h2>10. Schedule and gates</h2>
+<div class="tablewrap"><table>
+<tr><th>Day</th><th>Deliverable</th><th>Exit gate</th></tr>
+<tr><td>Mon 23</td><td>Design v2. Repo, event schema, mesh core, RadioSim. Firebase project, App Check, Remote Config. Spikes: Chrome on-device, iOS Simulator on-device</td><td>Mesh convergence tests pass; a real <code>ON_DEVICE</code> response in Chrome and in the iOS Simulator</td></tr>
+<tr><td>Tue 24</td><td>Command web: mesh node, offline journal, map, queue, evidence inspector, Chrome on-device photo tagging with route badge</td><td>With the network off, a photo arriving over RadioSim is tagged on-device in Chrome</td></tr>
+<tr><td>Wed 25</td><td>iOS field app: note capture → on-device structuring and privacy gate → journal → mesh</td><td>In the Simulator with the network off, a note becomes a confirmed record and reaches Command web</td></tr>
+<tr><td>Thu 26</td><td>Android field app: photo capture → journal → mesh; cloud fallback; receives peer suggestions</td><td>Three emulators converge; a photo from an emulator comes back tagged by the Chrome node</td></tr>
+<tr><td>Fri 27</td><td>Gateway upload to Firestore and Storage, cloud second opinion, correlation lead, approve → task → field</td><td>Two reports produce a reviewable lead at the hosted URL; the task arrives on a phone</td></tr>
+<tr><td>Sat 28</td><td>Stretch day from S1 down. Polish. Stretch freeze at end of day</td><td>At least one stretch item shipped, or the spine hardened</td></tr>
+<tr><td>Sun 29</td><td>Seeded incident, README, licence, video recorded and uploaded, submit</td><td>Clean clone builds; submission complete on Devpost</td></tr>
+<tr><td>Mon 30</td><td>Buffer only, until 2:00 PM PT</td><td></td></tr>
+</table></div>
+<p>A day that meets its gate early pulls the next stretch item. If behind, cut in this order: stretch items, cloud second opinion, then the Android app (iOS Simulators become the whole fleet). Chrome on-device tagging, iOS on-device structuring, the RadioSim mesh, Command web and the cited lead are never cut.</p>
+
+<h2>11. Three-minute video</h2>
+<div class="tablewrap"><table>
+<tr><th>Time</th><th>Shot</th></tr>
+<tr><td>0:00</td><td>The problem and the audience, one cited figure</td></tr>
+<tr><td>0:20</td><td>Network down. On the iPhone a responder types a note; Apple's on-device model structures it. <code>ON_DEVICE</code> badge; one field edited, then confirmed</td></tr>
+<tr><td>0:45</td><td>An Android phone with no local model photographs blocked access: "no local model, handing to mesh"</td></tr>
+<tr><td>1:00</td><td>RadioSim: the records hop across devices to the staging-post laptop. Chrome tags the photo on-device, still offline; the suggestion returns to the Android phone and is confirmed</td></tr>
+<tr><td>1:35</td><td>The uplink returns. The Command map fills; event time versus receipt time</td></tr>
+<tr><td>1:55</td><td>Cloud second opinion disagrees with one on-device tag; a review flag shows both</td></tr>
+<tr><td>2:15</td><td>Correlation lead with cited sources and unknowns. The commander approves a verification task</td></tr>
+<tr><td>2:35</td><td>The task arrives on the field phone</td></tr>
+<tr><td>2:45</td><td>Architecture: routing table, Firebase products, safety boundary</td></tr>
+</table></div>
+<p>Screens are recorded from real devices, emulators and the simulator. Simulated radio and simulated GPS are labelled on screen. Model execution is never faked.</p>
+
+<h2>12. Verification</h2>
+<ul>
+<li><strong>Hybrid proof:</strong> a test asserts <code>inferenceSource == ON_DEVICE</code> with the network off on a model-capable target, and <code>IN_CLOUD</code> on an emulator with no model.</li>
+<li><strong>Mesh:</strong> a scripted RadioSim scenario (three to five nodes, a partition, duplicates, out-of-order delivery) asserts convergence and one logical observation.</li>
+<li><strong>Rules:</strong> Firebase Emulator Suite tests that a non-member cannot read or write an incident, and that only a commander can approve a task.</li>
+<li><strong>AI contract:</strong> fixture photos with expected tag sets; unsupported-claim check (no coordinates, names or counts in output); prompt-injection text inside an image does not change role or status.</li>
+<li><strong>End to end:</strong> the video script runs twice in a row from a reset demo incident without manual fixes.</li>
+</ul>
+
+<h2>13. Submission checklist</h2>
+<ul>
+<li>Public GitHub repo, Apache-2.0, licence visible in About.</li>
+<li>README: value proposition, architecture diagram, how Firebase AI Logic is used (routing table with file links), Firebase products, setup and run steps, known limits, "designed, not shipped".</li>
+<li>Command web on Firebase Hosting with a seeded demo incident, demo sign-in and a reset button.</li>
+<li>Android APK as a GitHub release; iOS build instructions.</li>
+<li>Testing instructions with demo credentials that open only the demo incident.</li>
+<li>Summary of what was built during the contest period (everything; the project starts 23 Nov).</li>
+<li>Public YouTube video, under 3:00, English.</li>
+<li>Secret scan of the repo; no App Check debug tokens, service accounts or real personal data.</li>
+<li><code>fixtures/ATTRIBUTION.md</code>: source URL and licence for every public-domain photo (FEMA, USGS, NOAA, Wikimedia Commons PD). No identifiable people, no logos.</li>
+</ul>
+
+<h2>14. Risks</h2>
+<div class="tablewrap"><table>
+<tr><th>Risk</th><th>Response</th></tr>
+<tr><td>No Gemini Nano 4 Android phone (confirmed)</td><td>On-device shown in Chrome and iOS; Android's limitation is shown honestly and drives the mesh-inference idea</td></tr>
+<tr><td>Foundation Models does not run inside the iOS Simulator despite the host reporting available</td><td>Spike on day 1; fall back to a physical iPhone, or a macOS build of the same SwiftUI app</td></tr>
+<tr><td>Hybrid SDKs are experimental on Android and iOS and may change</td><td>Pin versions; wrap each SDK behind the router; spike on day 1</td></tr>
+<tr><td>On-device output is slow or malformed</td><td>Small enum schema, short output, validation, manual path always open</td></tr>
+<tr><td>Chrome on-device needs a flag and a model download on a judge's machine</td><td>Cloud fallback works without it; README explains; the video shows the on-device path</td></tr>
+<tr><td>Mac mini has 8 GB RAM</td><td>Android emulators and RadioSim run on the workstation; only the iOS Simulator runs on the Mac</td></tr>
+<tr><td>Scope creep from the stretch list</td><td>Gates, one item at a time, Saturday freeze</td></tr>
+</table></div>
+
+<h2>15. Decisions still open</h2>
+<ol>
+<li>Which "Best of" category to select at submission: Web/Chrome or iOS.</li>
+<li>Whether to enable the Blaze plan for Cloud Storage, or keep downscaled images in Firestore.</li>
+<li>GitHub organisation and repository name for the public repo.</li>
+<li>Which cited figures and which public-domain photo set anchor the story.</li>
+</ol>
+
+<h2>Sources</h2>
+<ul class="small">
+<li><a href="https://firebasehybridaihackathon.devpost.com/rules">#BuildHybridAI 2026 official rules</a> and <a href="https://firebasehybridaihackathon.devpost.com/resources">resources</a> (Devpost)</li>
+<li>Firebase AI Logic hybrid inference: <a href="https://firebase.google.com/docs/ai-logic/hybrid/android/get-started">Android</a>, <a href="https://firebase.google.com/docs/ai-logic/hybrid/ios/get-started">Apple</a>, <a href="https://firebase.google.com/docs/ai-logic/hybrid-on-device-inference">Web</a></li>
+<li><a href="https://firebase.google.com/docs/ai-logic/app-check">App Check for Firebase AI Logic</a></li>
+<li><a href="https://developers.google.com/ml-kit/genai">ML Kit GenAI device support</a> and <a href="https://developers.google.com/ml-kit/genai/aicore-dev-preview">AICore Developer Preview</a></li>
+<li><a href="https://pub.dev/packages/firebase_ai/changelog">firebase_ai (Flutter) changelog</a></li>
+<li><a href="https://developers.google.com/nearby/connections/overview">Nearby Connections</a></li>
+</ul>
+<p class="small">BeaconGrid Design v2. Supersedes "BeaconGrid / RescueMesh — Extended Design v1.0", which is kept unchanged alongside this file. Working product concept; not operational emergency guidance.</p>
+
+</main>
+</body>
+</html>

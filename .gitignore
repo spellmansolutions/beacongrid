@@ -1,0 +1,36 @@
+# dependencies and build output
+node_modules/
+dist/
+build/
+.gradle/
+*.iml
+.idea/
+local.properties
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# local configuration and secrets (never commit)
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+service-account*.json
+*-firebase-adminsdk-*.json
+appcheck-debug-token*
+
+# Firebase local state
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# assistant / editor configuration
+.claude/
+CLAUDE.local.md
+.cursor/
+.aider*
+
+# OS
+.DS_Store

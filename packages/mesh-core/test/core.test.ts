@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  canonicalJson,
+  computeContentHash,
+  createEnvelope,
+  projectIncident,
+  sha256,
+  ulid,
+  verifyEnvelope,
+} from '../src/index.ts';
+import type { EventEnvelope } from '../src/index.ts';
+
+const INCIDENT = 'demo-quake-001';
+
+test('canonicalJson sorts keys, drops undefined, keeps null, and rejects non-integers', () => {
+  assert.equal(canonicalJson({ b: 1, a: [true, null, 'x'], c: undefined }), '{"a":[true,null,"x"],"b":1}');
+  assert.equal(canonicalJson({ z: { y: 2, x: 'é\n"' } }), '{"z":{"x":"é\\n\\"","y":2}}');
+  assert.throws(() => canonicalJson({ lat: 51.5 }), /safe integers/);
+});
+
+test('sha256 matches the known empty-string digest', async () => {
+  assert.equal(await sha256(''), 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+});
+
+test('ulid is 26 Crockford characters and sorts by time', () => {
+  const a = ulid(1_000);
+  const b = ulid(2_000);
+  assert.match(a, /^[0-9A-HJKMNP-TV-Z]{26}$/);
+  assert.ok(a < b);
+});
+
+test('a sealed envelope verifies; any altered field does not', async () => {
+  const env = await createEnvelope({
+    incidentId: INCIDENT,
+    authorDeviceId: 'alpha-01',
+    eventType: 'observation.created',
+    payload: { observationId: 'obs-1', humanStatement: 'North entrance blocked' },
+  });
+  assert.deepEqual(await verifyEnvelope(env, INCIDENT), { ok: true });
+
+  const forgedAuthor = { ...env, authorDeviceId: 'mallory' };
+  assert.equal((await verifyEnvelope(forgedAuthor, INCIDENT)).ok, false);
+
+  const forgedPayload = { ...env, payload: { ...env.payload, humanStatement: 'All clear' } };
+  assert.equal((await verifyEnvelope(forgedPayload, INCIDENT)).ok, false);
+
+  assert.equal((await verifyEnvelope(env, 'another-incident')).ok, false);
+  assert.equal(env.contentHash, await computeContentHash(env));
+});
+
+async function ev(
+  eventType: EventEnvelope['eventType'],
+  author: string,
+  payload: Record<string, unknown>,
+  atMs: number,
+): Promise<EventEnvelope> {
+  return createEnvelope({ incidentId: INCIDENT, authorDeviceId: author, eventType, payload, now: new Date(atMs) });
+}
+
+test('projection is order-independent and keeps AI output separate from human confirmation', async () => {
+  const t0 = Date.UTC(2026, 10, 28, 14, 0, 0);
+  const created = await ev(
+    'observation.created',
+    'android-02',
+    {
+      observationId: 'obs-1',
+      kind: 'photo',
+      humanStatement: 'Blocked',
+      privacyClass: 'general',
+      evidenceHashes: ['sha256:' + 'a'.repeat(64)],
+      location: { latE7: 377749000, lonE7: -1224194000, accuracyM: 8, simulated: true },
+    },
+    t0,
+  );
+  const onDevice = await ev(
+    'ai.suggestion',
+    'laptop-01', // inference followed the mesh: a different device ran the model
+    {
+      observationId: 'obs-1',
+      purpose: 'capture_tags',
+      route: 'ON_DEVICE',
+      model: 'gemini-nano',
+      promptVersion: 'capture-1',
+      output: {
+        category: 'access_obstruction',
+        tags: ['debris'],
+        accessState: 'blocked',
+        summary: 'Debris across entrance',
+        mentionsPerson: false,
+        needsHumanReview: false,
+      },
+    },
+    t0 + 1000,
+  );
+  const confirmed = await ev(
+    'observation.confirmed',
+    'android-02',
+    {
+      observationId: 'obs-1',
+      disposition: 'accepted',
+      confirmed: { category: 'access_obstruction', tags: ['debris'], accessState: 'blocked', summary: 'Debris' },
+    },
+    t0 + 2000,
+  );
+  const cloud = await ev(
+    'ai.suggestion',
+    'laptop-01',
+    {
+      observationId: 'obs-1',
+      purpose: 'second_opinion',
+      route: 'IN_CLOUD',
+      model: 'gemini-cloud',
+      promptVersion: 'second-1',
+      output: {
+        category: 'access_obstruction',
+        tags: ['debris', 'utility_line_visible'],
+        accessState: 'blocked',
+        summary: 'Debris and a downed line',
+        mentionsPerson: false,
+        needsHumanReview: true,
+      },
+    },
+    t0 + 3000,
+  );
+  const accepted = await ev('sync.cloud_accepted', 'laptop-01', { eventIds: [created.eventId] }, t0 + 4000);
+
+  const forward = projectIncident([created, onDevice, confirmed, cloud, accepted]);
+  const shuffled = projectIncident([accepted, cloud, confirmed, onDevice, created]);
+  assert.deepEqual(forward, shuffled);
+
+  const obs = forward.observations.get('obs-1')!;
+  assert.equal(obs.suggestions.length, 2);
+  assert.equal(obs.suggestions[0].inferredByDeviceId, 'laptop-01');
+  assert.equal(obs.suggestions[0].route, 'ON_DEVICE');
+  assert.equal(obs.confirmed?.byDeviceId, 'android-02');
+  assert.equal(obs.aiDisagreement, true, 'cloud second opinion added a tag, so a human should look');
+  assert.equal(obs.cloudAccepted, true);
+});
+
+test('a task with no named approver never appears: AI cannot dispatch', async () => {
+  const t0 = Date.UTC(2026, 10, 28, 15, 0, 0);
+  const unapproved = await ev('task.created', 'laptop-01', { taskId: 't-1', description: 'Verify entrance' }, t0);
+  const approved = await ev(
+    'task.created',
+    'laptop-01',
+    { taskId: 't-2', description: 'Verify entrance', approvedBy: 'commander-rivera' },
+    t0 + 1,
+  );
+  const status = await ev('task.status', 'ios-01', { taskId: 't-2', status: 'acknowledged' }, t0 + 2);
+  const view = projectIncident([unapproved, approved, status]);
+  assert.equal(view.tasks.has('t-1'), false);
+  assert.equal(view.tasks.get('t-2')?.status, 'acknowledged');
+});

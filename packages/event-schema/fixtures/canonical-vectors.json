@@ -1,0 +1,98 @@
+{
+  "note": "Generated from packages/mesh-core/src/canonical.ts. Every platform implementation of canonical JSON and SHA-256 must reproduce canonical and sha256 exactly from input. Numbers are safe integers only.",
+  "vectors": [
+    {
+      "name": "empty object",
+      "input": {},
+      "canonical": "{}",
+      "sha256": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "name": "key order and nesting",
+      "input": {
+        "b": 1,
+        "a": {
+          "d": [
+            3,
+            2,
+            1
+          ],
+          "c": null
+        }
+      },
+      "canonical": "{\"a\":{\"c\":null,\"d\":[3,2,1]},\"b\":1}",
+      "sha256": "sha256:99292fc65b1416433c73754bd2133c24f100c4da791e825377abb6756eeb69ae"
+    },
+    {
+      "name": "negative and large integers",
+      "input": {
+        "latE7": 377749000,
+        "lonE7": -1224194000,
+        "big": 9007199254740991,
+        "zero": 0
+      },
+      "canonical": "{\"big\":9007199254740991,\"latE7\":377749000,\"lonE7\":-1224194000,\"zero\":0}",
+      "sha256": "sha256:b70b512285e5466ce01467c9142a95214cbf5880ad761d7b894d083358980ee5"
+    },
+    {
+      "name": "booleans and null in arrays",
+      "input": {
+        "flags": [
+          true,
+          false,
+          null
+        ]
+      },
+      "canonical": "{\"flags\":[true,false,null]}",
+      "sha256": "sha256:b42d8aa9be9b893756a6035be71a68eebd79c08478735b9445c9a2970c59c898"
+    },
+    {
+      "name": "string escapes",
+      "input": {
+        "s": "quote\" backslash\\ slash/ newline\n tab\t cr\r bell\u0007 del"
+      },
+      "canonical": "{\"s\":\"quote\\\" backslash\\\\ slash/ newline\\n tab\\t cr\\r bell\\u0007 del\"}",
+      "sha256": "sha256:c541e6776ce48004682935466e922503effed03625dad3c2c186c09377b9a304"
+    },
+    {
+      "name": "non-ASCII stays literal",
+      "input": {
+        "s": "café – 東京 – 🚧"
+      },
+      "canonical": "{\"s\":\"café – 東京 – 🚧\"}",
+      "sha256": "sha256:0a095152fb71062408eba2a39dd74eb95242cdee06c7b730992223a4aab132b7"
+    },
+    {
+      "name": "keys sort by UTF-16 code unit",
+      "input": {
+        "9": 7,
+        "10": 6,
+        "é": 1,
+        "z": 2,
+        "a": 3,
+        "A": 4,
+        "_": 5
+      },
+      "canonical": "{\"10\":6,\"9\":7,\"A\":4,\"_\":5,\"a\":3,\"z\":2,\"é\":1}",
+      "sha256": "sha256:198ba1e0df8bffb4518268e35ab461126c09eef2206d2ba126aa848aacbbb245"
+    },
+    {
+      "name": "observation payload",
+      "input": {
+        "observationId": "obs-001",
+        "kind": "photo",
+        "humanStatement": "North entrance blocked by debris",
+        "privacyClass": "general",
+        "location": {
+          "latE7": 377749000,
+          "lonE7": -1224194000,
+          "accuracyM": 8,
+          "simulated": true
+        },
+        "evidenceHashes": []
+      },
+      "canonical": "{\"evidenceHashes\":[],\"humanStatement\":\"North entrance blocked by debris\",\"kind\":\"photo\",\"location\":{\"accuracyM\":8,\"latE7\":377749000,\"lonE7\":-1224194000,\"simulated\":true},\"observationId\":\"obs-001\",\"privacyClass\":\"general\"}",
+      "sha256": "sha256:4c99925952c59c19cf933c618ab177c33b2fa73e16a568827acc6e71ae1842b7"
+    }
+  ]
+}

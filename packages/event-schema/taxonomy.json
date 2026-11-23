@@ -1,0 +1,48 @@
+{
+  "taxonomyVersion": 1,
+  "categories": [
+    "access_obstruction",
+    "structural_damage_observed",
+    "flooding",
+    "fire_or_smoke",
+    "utility_hazard",
+    "roadway_status",
+    "supply_request",
+    "communication_failure",
+    "assistance_requested",
+    "person_last_seen",
+    "general_observation",
+    "unknown"
+  ],
+  "humanOnlyCategories": [
+    "assistance_requested",
+    "person_last_seen"
+  ],
+  "tags": [
+    "debris",
+    "roadway_obstruction",
+    "structural_damage_observed",
+    "water",
+    "smoke_visible",
+    "fire_visible",
+    "utility_line_visible",
+    "vehicle",
+    "signage",
+    "equipment",
+    "unknown"
+  ],
+  "accessStates": [
+    "open",
+    "partial",
+    "blocked",
+    "unknown"
+  ],
+  "privacyClasses": [
+    "general",
+    "person_related"
+  ],
+  "limits": {
+    "maxTags": 4,
+    "maxSummaryChars": 120
+  }
+}

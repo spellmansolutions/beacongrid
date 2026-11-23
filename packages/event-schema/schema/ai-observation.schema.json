@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beacongrid.example/schema/ai-observation.schema.json",
+  "title": "AI observation suggestion",
+  "description": "The only shape an on-device or cloud model may return for a single observation. Kept small so an on-device answer stays well under 256 output tokens. Enum values mirror taxonomy.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["category", "tags", "accessState", "summary", "mentionsPerson", "needsHumanReview"],
+  "properties": {
+    "category": {
+      "type": "string",
+      "enum": [
+        "access_obstruction",
+        "structural_damage_observed",
+        "flooding",
+        "fire_or_smoke",
+        "utility_hazard",
+        "roadway_status",
+        "supply_request",
+        "communication_failure",
+        "general_observation",
+        "unknown"
+      ]
+    },
+    "tags": {
+      "type": "array",
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "debris",
+          "roadway_obstruction",
+          "structural_damage_observed",
+          "water",
+          "smoke_visible",
+          "fire_visible",
+          "utility_line_visible",
+          "vehicle",
+          "signage",
+          "equipment",
+          "unknown"
+        ]
+      }
+    },
+    "accessState": { "type": "string", "enum": ["open", "partial", "blocked", "unknown"] },
+    "summary": { "type": "string", "maxLength": 120 },
+    "mentionsPerson": { "type": "boolean" },
+    "needsHumanReview": { "type": "boolean" }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@beacongrid/mesh-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "RescueMesh reference implementation: event journal, store-and-forward sync and deterministic projections",
+  "exports": {
+    ".": "./src/index.ts",
+    "./radiosim": "./src/transports/radiosim.ts"
+  }
+}

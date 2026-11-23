@@ -1,0 +1,61 @@
+{
+  "note": "Unsealed sample payloads. Tests seal them with mesh-core and validate the result against envelope.schema.json. All data is simulated.",
+  "incidentId": "demo-quake-001",
+  "events": [
+    {
+      "eventType": "observation.created",
+      "authorDeviceId": "android-02",
+      "payload": {
+        "observationId": "obs-001",
+        "kind": "photo",
+        "humanStatement": "North entrance blocked by debris",
+        "privacyClass": "general",
+        "location": { "latE7": 377749000, "lonE7": -1224194000, "accuracyM": 8, "simulated": true },
+        "evidenceHashes": ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]
+      }
+    },
+    {
+      "eventType": "ai.suggestion",
+      "authorDeviceId": "laptop-01",
+      "payload": {
+        "observationId": "obs-001",
+        "purpose": "capture_tags",
+        "route": "ON_DEVICE",
+        "model": "gemini-nano",
+        "promptVersion": "capture-1",
+        "output": {
+          "category": "access_obstruction",
+          "tags": ["debris", "roadway_obstruction"],
+          "accessState": "blocked",
+          "summary": "Debris across the north entrance",
+          "mentionsPerson": false,
+          "needsHumanReview": false
+        }
+      }
+    },
+    {
+      "eventType": "observation.confirmed",
+      "authorDeviceId": "android-02",
+      "payload": {
+        "observationId": "obs-001",
+        "disposition": "edited",
+        "confirmed": {
+          "category": "access_obstruction",
+          "tags": ["debris"],
+          "accessState": "blocked",
+          "summary": "Debris across the north entrance"
+        }
+      }
+    },
+    {
+      "eventType": "task.created",
+      "authorDeviceId": "laptop-01",
+      "payload": {
+        "taskId": "task-001",
+        "description": "Verify the north entrance on site",
+        "observationIds": ["obs-001"],
+        "approvedBy": "demo-commander"
+      }
+    }
+  ]
+}

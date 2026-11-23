@@ -1,0 +1,15 @@
+{
+  "name": "@beacongrid/radiosim",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Simulated local radio for RescueMesh: decides which devices are in range and relays frames between them",
+  "scripts": {
+    "start": "node src/server.ts"
+  },
+  "dependencies": {
+    "@beacongrid/mesh-core": "0.1.0",
+    "ws": "^8.18.0"
+  }
+}
