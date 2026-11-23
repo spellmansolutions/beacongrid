@@ -16,9 +16,9 @@ export function Queue({
   onAdd: () => void;
 }) {
   return (
-    <section className="panel queue" aria-labelledby="queue-h">
+    <div>
       <div className="header">
-        <h2 id="queue-h">Observations ({observations.length})</h2>
+        <span className="muted">{observations.length} report{observations.length === 1 ? '' : 's'}</span>
         <button onClick={onAdd}>Add photo report</button>
       </div>
       {observations.length === 0 && (
@@ -68,6 +68,6 @@ export function Queue({
           );
         })}
       </ul>
-    </section>
+    </div>
   );
 }

@@ -18,6 +18,8 @@ export interface RadioSimClientOptions {
   url: string;
   label?: string;
   platform?: 'web' | 'android' | 'ios' | 'node';
+  /** Starting state of this device's simulated uplink (default off: field devices start disconnected). */
+  internet?: boolean;
   /** RadioSim's simulated uplink switch for this device. Real connectivity is separate. */
   onEnv?: (env: { internet: boolean }) => void;
   onStatus?: (status: 'connecting' | 'open' | 'closed') => void;
@@ -44,6 +46,7 @@ export function connectRadioSim(node: MeshNode, opts: RadioSimClientOptions): { 
       caps: node.caps,
       label: opts.label ?? node.deviceId,
       platform: opts.platform ?? 'web',
+      internet: opts.internet ? '1' : '0',
     });
     const socket = new WebSocket(`${opts.url.replace(/\/$/, '')}/mesh?${q}`);
     ws = socket;

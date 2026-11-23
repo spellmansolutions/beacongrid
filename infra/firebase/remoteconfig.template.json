@@ -1,0 +1,54 @@
+{
+  "parameters": {
+    "ai_enabled": {
+      "defaultValue": { "value": "true" },
+      "valueType": "BOOLEAN",
+      "description": "Kill switch for every AI call in every client. Off: capture and sync continue, AI suggestions stop."
+    },
+    "route_capture_tags": {
+      "defaultValue": { "value": "PREFER_ON_DEVICE" },
+      "valueType": "STRING",
+      "description": "Inference mode for photo tagging when online: PREFER_ON_DEVICE, ONLY_ON_DEVICE, PREFER_IN_CLOUD or ONLY_IN_CLOUD. Offline is always on-device or the mesh."
+    },
+    "route_hq_triage": {
+      "defaultValue": { "value": "PREFER_ON_DEVICE" },
+      "valueType": "STRING",
+      "description": "Inference mode for single-report triage at the staging post."
+    },
+    "cloud_model": {
+      "defaultValue": { "value": "gemini-3.5-flash-lite" },
+      "valueType": "STRING",
+      "description": "Cloud model for fallback tagging and the second opinion."
+    },
+    "correlation_model": {
+      "defaultValue": { "value": "gemini-3.5-flash-lite" },
+      "valueType": "STRING",
+      "description": "Cloud model for cross-report correlation leads."
+    },
+    "ondevice_model_tier": {
+      "defaultValue": { "value": "gemini-nano" },
+      "valueType": "STRING",
+      "description": "Label recorded with on-device suggestions."
+    },
+    "prompt_version_capture": {
+      "defaultValue": { "value": "capture-1" },
+      "valueType": "STRING",
+      "description": "Prompt template for capture tagging. Recorded on every suggestion."
+    },
+    "prompt_version_second_opinion": {
+      "defaultValue": { "value": "second-opinion-1" },
+      "valueType": "STRING",
+      "description": "Prompt template for the cloud second opinion."
+    },
+    "prompt_version_correlation": {
+      "defaultValue": { "value": "correlation-1" },
+      "valueType": "STRING",
+      "description": "Prompt template for correlation leads."
+    },
+    "taxonomy_version": {
+      "defaultValue": { "value": "1" },
+      "valueType": "NUMBER",
+      "description": "Version of packages/event-schema/taxonomy.json the clients must use."
+    }
+  }
+}

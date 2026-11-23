@@ -19,11 +19,12 @@ Work in progress. This section lists what exists in the repository today.
 | Design ([docs/design/BeaconGridDesign-v2.html](docs/design/BeaconGridDesign-v2.html)) | Written |
 | `packages/event-schema` — envelope schema, AI output schema, taxonomy, canonical hash vectors | Working, tested |
 | `packages/mesh-core` — RescueMesh journal, store-and-forward sync, projections | Working, tested |
-| `tools/radiosim` — simulated local radio (WebSocket server + in-process model) | Working, tested; topology view not built yet |
-| `apps/command-web` — Command web: mesh node, IndexedDB journal, map, queue, evidence inspector, AI Logic hybrid inference with route badges, cloud second opinion with disagreement flag | Working against RadioSim; cloud route verified; Chrome on-device route coded, waiting on the model download |
+| `tools/radiosim` — simulated local radio (WebSocket server + in-process model) and topology view at `http://127.0.0.1:8787/` | Working, tested |
+| `apps/command-web` — Command web: mesh node, IndexedDB journal, map, queue, evidence inspector, AI Logic hybrid inference with route badges, cloud second opinion with disagreement flag, Firestore gateway, cross-report leads, human-approved tasks | Working against RadioSim and the live Firebase project; cloud route verified; Chrome on-device route coded, waiting on the model download |
 | `tools/radiosim/src/field-sim.ts` — simulated field device with no model | Working |
 | `fixtures/` — public-domain FEMA photos ([attribution](fixtures/ATTRIBUTION.md)) | 4 photos |
-| Firebase project `beacongrid-hybrid` (AI Logic with Gemini Developer API, App Check enforced, anonymous Auth, Firestore, Remote Config) | Created; rules and Remote Config template not deployed yet |
+| Firebase project `beacongrid-hybrid` (AI Logic with Gemini Developer API, App Check enforced, anonymous Auth, Firestore, Remote Config) | Live; Firestore rules (6 emulator tests) and Remote Config template deployed from `infra/firebase/` |
+| Hosted Command web (Firebase Hosting + reCAPTCHA Enterprise for App Check) | Configured in `firebase.json`; not deployed |
 | `apps/field-ios`, `apps/field-android` | Not started |
 
 ## Run what exists
@@ -65,6 +66,45 @@ On-device inference in Chrome needs desktop Chrome with the Prompt API flags
 (`chrome://flags/#prompt-api`, `#prompt-api-multimodal-input`, `#gemma4-for-built-in-ai`) and a
 one-time model download, started with the "Prepare on-device model" button. Without it the same
 code path answers from the cloud and the badge says so.
+
+### Cloud gateway, leads and tasks
+
+Command web joins the incident in Firestore with the commander code (`VITE_INCIDENT_COMMANDER_CODE`)
+and acts as a gateway: it uploads every journal event and photo it holds, imports what other
+gateways uploaded (re-verifying every content hash), fetches photos it never received over the
+mesh, and records `sync.cloud_accepted`, which travels back over the mesh so field devices learn
+their reports are safe. Cutting a device's uplink in RadioSim takes its Firestore connection
+offline too.
+
+**Leads** come from one cloud-only AI Logic call over every general report (person-related reports
+are never sent; positions go as metres from the incident centre, not coordinates). A lead must cite
+at least two real reports; invented citations are dropped. A named commander accepts or dismisses
+each lead and approves any task; tasks travel to the assigned field device over the mesh, and its
+acknowledgement comes back the same way.
+
+```sh
+node tools/radiosim/src/field-sim.ts --id field-sim-8 --photo fixtures/photos/street-flooded.jpg \
+  --note "Water still rising near the bridge" --confirm --stay 300   # stays on air to receive tasks
+```
+
+### Firebase rules and configuration
+
+```sh
+npm run test:rules -w infra/firebase     # Firestore rules against the emulator (needs Java)
+npx firebase-tools deploy --only firestore:rules,firestore:indexes,remoteconfig
+```
+
+Rules in `infra/firebase/firestore.rules`: membership by join code (responder or commander, no role
+changes), append-only events and content-addressed photos, envelopes checked for shape and filed
+under their own id and incident, and only commanders may approve tasks or decide on leads. The
+incident document and its join codes are seeded once by an administrator; the codes live in
+gitignored `.env.local` files, never in the repository.
+
+### Topology view
+
+`http://127.0.0.1:8787/` shows who can hear whom: drag devices in and out of range, click a link to
+cut it, isolate a device or cut its uplink, and watch records (orange) and photo bytes (blue) cross
+each link.
 
 ## RescueMesh in one paragraph
 

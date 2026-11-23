@@ -1,8 +1,9 @@
-import type { AiObservationOutput, InferenceRoute } from '@beacongrid/mesh-core';
+import type { AiObservationOutput, InferenceRoute, ObservationView } from '@beacongrid/mesh-core';
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, InferenceSource, type GenerativeModel } from 'firebase/ai';
 import { firebaseApp, firebaseConfigured, type Policy } from '../firebase.ts';
 import { normalizeOutput, observationJsonSchema } from './contract.ts';
-import { chooseMode, type ModelState, type Purpose } from './policy.ts';
+import { CORRELATION_PROMPT_VERSION, correlationInput, correlationPrompt, leadsJsonSchema, validateLeads, type LeadDraft } from './correlate.ts';
+import { chooseMode, NoRouteError, type ModelState, type Purpose } from './policy.ts';
 import { promptFor } from './prompts.ts';
 
 export { NoRouteError, type ModelState, type Purpose } from './policy.ts';
@@ -135,4 +136,60 @@ export async function tagPhoto(req: TagRequest, ctx: RouteContext): Promise<AiRe
     latencyMs,
     repairs,
   };
+}
+
+export interface CorrelationResult {
+  leads: LeadDraft[];
+  dropped: number;
+  model: string;
+  promptVersion: string;
+  latencyMs: number;
+}
+
+let correlationModel: { name: string; model: GenerativeModel } | null = null;
+
+/** Cross-report correlation. Cloud only: it needs every report at once, which only the cloud model can hold. */
+export async function correlate(
+  observations: ObservationView[],
+  centre: { lat: number; lon: number },
+  ctx: Pick<RouteContext, 'policy' | 'uplink'>,
+): Promise<CorrelationResult> {
+  if (!ctx.policy.ai_enabled) throw new NoRouteError('AI is switched off by policy');
+  if (!firebaseConfigured) throw new NoRouteError('Firebase is not configured');
+  if (!ctx.uplink) throw new NoRouteError('correlation needs the uplink: it runs in the cloud');
+  const input = correlationInput(observations, centre);
+  if (input.length < 2) throw new NoRouteError('need at least two general (non person-related) reports');
+
+  const name = ctx.policy.correlation_model;
+  if (correlationModel?.name !== name) {
+    const ai = getAI(firebaseApp(), { backend: new GoogleAIBackend(), useLimitedUseAppCheckTokens: true });
+    correlationModel = {
+      name,
+      model: getGenerativeModel(ai, {
+        mode: InferenceMode.ONLY_IN_CLOUD,
+        inCloudParams: {
+          model: name,
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseJsonSchema: leadsJsonSchema as unknown as Record<string, unknown>,
+            temperature: 0.2,
+          },
+        },
+      }),
+    };
+  }
+  const started = performance.now();
+  let result;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      result = await correlationModel.model.generateContent(correlationPrompt(input));
+      break;
+    } catch (err) {
+      const msg = String((err as Error)?.message ?? err);
+      if (attempt >= 2 || !/\[(429|500|503)\b|high demand|unavailable/i.test(msg)) throw err;
+      await new Promise((r) => setTimeout(r, 2000 * 3 ** attempt));
+    }
+  }
+  const { leads, dropped } = validateLeads(result.response.text(), new Set(input.map((i) => i.id)));
+  return { leads, dropped, model: name, promptVersion: CORRELATION_PROMPT_VERSION, latencyMs: Math.round(performance.now() - started) };
 }

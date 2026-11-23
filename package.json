@@ -9,6 +9,7 @@
   },
   "workspaces": [
     "apps/command-web",
+    "infra/firebase",
     "packages/*",
     "tools/*"
   ],

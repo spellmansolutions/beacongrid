@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
@@ -12,8 +12,9 @@ import type { LinkMode, SimOut } from './sim.ts';
 /**
  * RadioSim server.
  *
- *   ws   /mesh?deviceId=..&label=..&platform=..&role=..&caps=..   a device's radio
- *   ws   /control                                                 live snapshots for the topology view
+ *   ws   /mesh?deviceId=..&label=..&platform=..&role=..&caps=..&internet=0|1   a device's radio
+ *   GET  /                                                         topology view (who can hear whom)
+ *   ws   /control                                                 live snapshots + traffic pulses for the view
  *   GET  /api/state                                               current snapshot
  *   POST /api/move      {id,x,y}        POST /api/range    {rangeM}
  *   POST /api/link      {a,b,mode}      POST /api/internet {id,on}
@@ -88,8 +89,8 @@ export async function startRadioSim(opts: { port?: number; host?: string; rangeM
         return json(res, 200, sim.snapshot());
       }
       if (req.method === 'GET' && url.pathname === '/') {
-        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-        return res.end('BeaconGrid RadioSim is running. State: /api/state\n');
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(readFileSync(new URL('../public/index.html', import.meta.url)));
       }
       json(res, 404, { error: 'not found' });
     } catch (err) {
@@ -121,13 +122,17 @@ export async function startRadioSim(opts: { port?: number; host?: string; rangeM
           platform: url.searchParams.get('platform') ?? 'unknown',
           role: url.searchParams.get('role') ?? 'responder',
           caps: url.searchParams.get('caps') ?? 'none',
+          internet: url.searchParams.get('internet') === '1',
         },
         send,
       );
       ws.on('message', (raw) => {
         try {
           const msg = JSON.parse(String(raw));
-          if (msg?.type === 'frame' && typeof msg.to === 'string') sim.relay(id, msg.to, msg.data);
+          if (msg?.type === 'frame' && typeof msg.to === 'string') {
+            const ok = sim.relay(id, msg.to, msg.data);
+            pushTraffic(id, msg.to, typeof msg.data?.t === 'string' ? msg.data.t : 'frame', String(raw).length, ok);
+          }
         } catch {
           /* ignore malformed frames */
         }
@@ -138,6 +143,18 @@ export async function startRadioSim(opts: { port?: number; host?: string; rangeM
       });
     });
   });
+
+  // Traffic pulses for the topology view: one per frame kind per link every 150 ms at most.
+  const lastPulse = new Map<string, number>();
+  const pushTraffic = (from: string, to: string, kind: string, bytes: number, delivered: boolean) => {
+    if (!controls.size) return;
+    const k = `${from}>${to}>${kind}>${delivered}`;
+    const now = Date.now();
+    if ((lastPulse.get(k) ?? 0) > now - 150) return;
+    lastPulse.set(k, now);
+    const msg = JSON.stringify({ type: 'traffic', from, to, kind, bytes, delivered });
+    for (const ws of controls) if (ws.readyState === ws.OPEN) ws.send(msg);
+  };
 
   // Coalesce snapshot pushes so a burst of frames does not flood the topology view.
   let pushQueued = false;

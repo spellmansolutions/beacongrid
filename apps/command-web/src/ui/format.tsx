@@ -1,6 +1,8 @@
 import type { InferenceRoute, ObservationView, SuggestionView } from '@beacongrid/mesh-core';
 
-export const label = (s: string) => s.replace(/_/g, ' ');
+import { label } from './labels.ts';
+
+export { label };
 
 export function time(iso: string | Date): string {
   const d = typeof iso === 'string' ? new Date(iso) : iso;

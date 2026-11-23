@@ -72,3 +72,51 @@ test('routing: second opinion is cloud-only and waits for the uplink; kill switc
   assert.throws(() => chooseMode(general, ctx({ policy: { ai_enabled: false, route_capture_tags: 'PREFER_ON_DEVICE' } })), NoRouteError);
   assert.throws(() => chooseMode(general, ctx({ configured: false })), NoRouteError);
 });
+
+// ---- correlation -------------------------------------------------------------
+import { correlationInput, correlationPrompt, validateLeads } from '../src/ai/correlate.ts';
+import type { ObservationView } from '@beacongrid/mesh-core';
+
+const obs = (id: string, over: Partial<ObservationView> = {}): ObservationView => ({
+  observationId: id,
+  createdEventId: `E${id}`,
+  authorDeviceId: 'field-1',
+  occurredAt: '2026-11-23T10:00:00.000Z',
+  recordedAt: '2026-11-23T10:00:00.000Z',
+  kind: 'photo',
+  humanStatement: 'Water across the street',
+  location: { latE7: 377752000, lonE7: -1224170000, accuracyM: 10, simulated: true },
+  privacyClass: 'general',
+  evidenceHashes: [],
+  suggestions: [],
+  confirmed: null,
+  aiDisagreement: false,
+  cloudAccepted: false,
+  ...over,
+});
+
+test('correlation input never includes person-related reports or raw coordinates', () => {
+  const input = correlationInput([obs('a'), obs('b', { privacyClass: 'person_related', humanStatement: 'Mrs X last seen here' })], { lat: 37.7749, lon: -122.4194 });
+  assert.deepEqual(input.map((i) => i.id), ['a']);
+  const prompt = correlationPrompt(input);
+  assert.doesNotMatch(prompt, /37\.77|122\.41/);
+  assert.doesNotMatch(prompt, /Mrs X/);
+  assert.match(input[0].positionMetres, /^\d+ E, \d+ N$/);
+});
+
+test('leads must cite at least two real reports; invented ids and unsafe text are dropped', () => {
+  const known = new Set(['a', 'b', 'c']);
+  const raw = JSON.stringify({
+    leads: [
+      { summary: 'Flooding along one street', supportingObservationIds: ['a', 'b', 'zzz'], contradictingObservationIds: ['c', 'a'], unknowns: ['Depth'], suggestedTask: 'Measure depth' },
+      { summary: 'Only one real citation', supportingObservationIds: ['a', 'nope'], contradictingObservationIds: [], unknowns: [], suggestedTask: 'x' },
+      { summary: 'At least 4 people injured', supportingObservationIds: ['a', 'c'], contradictingObservationIds: [], unknowns: [], suggestedTask: 'x' },
+    ],
+  });
+  const { leads, dropped } = validateLeads(raw, known);
+  assert.equal(leads.length, 1);
+  assert.deepEqual(leads[0].supportingObservationIds, ['a', 'b']);
+  assert.deepEqual(leads[0].contradictingObservationIds, ['c'], 'a cannot both support and contradict');
+  assert.equal(dropped, 2);
+  assert.deepEqual(validateLeads('not json', known).leads, []);
+});

@@ -22,6 +22,8 @@ export const POLICY_DEFAULTS = {
   route_capture_tags: 'PREFER_ON_DEVICE',
   route_hq_triage: 'PREFER_ON_DEVICE',
   cloud_model: 'gemini-3.5-flash-lite',
+  correlation_model: 'gemini-3.5-flash-lite',
+  prompt_version_correlation: 'correlation-1',
   ondevice_model_tier: 'gemini-nano',
   prompt_version_capture: 'capture-1',
   prompt_version_second_opinion: 'second-opinion-1',

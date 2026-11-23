@@ -55,8 +55,10 @@ export interface LeadView {
   supportingObservationIds: string[];
   contradictingObservationIds: string[];
   unknowns: string[];
+  suggestedTask: string;
   route: InferenceRoute;
   model: string;
+  proposedAt: string;
   disposition: 'pending' | 'accepted' | 'dismissed';
   dispositionBy: string | null;
 }
@@ -138,8 +140,10 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
         supportingObservationIds: strArr(p.supportingObservationIds),
         contradictingObservationIds: strArr(p.contradictingObservationIds),
         unknowns: strArr(p.unknowns),
+        suggestedTask: str(p.suggestedTask),
         route: p.route === 'ON_DEVICE' ? 'ON_DEVICE' : 'IN_CLOUD',
         model: str(p.model),
+        proposedAt: e.occurredAt,
         disposition: 'pending',
         dispositionBy: null,
       });

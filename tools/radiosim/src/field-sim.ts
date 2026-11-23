@@ -5,7 +5,10 @@
  *
  *   node tools/radiosim/src/field-sim.ts --photo fixtures/photos/street-flooded.jpg \
  *        --note "Street flooded past the kerb" [--id field-sim-1] [--url ws://127.0.0.1:8787]
- *        [--wait 180] [--confirm]
+ *        [--wait 180] [--confirm] [--stay 120]
+ *
+ * --stay keeps the device on air after its suggestion arrives, so it can receive and
+ * acknowledge tasks (task.status) and hear that its records reached the cloud.
  */
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -22,6 +25,7 @@ const { values: args } = parseArgs({
     incident: { type: 'string', default: 'demo-quake-001' },
     wait: { type: 'string', default: '180' },
     confirm: { type: 'boolean', default: false },
+    stay: { type: 'string', default: '0' },
     lat: { type: 'string', default: String(37.7749 + (Math.random() - 0.5) * 0.01) },
     lon: { type: 'string', default: String(-122.4194 + (Math.random() - 0.5) * 0.01) },
   },
@@ -38,8 +42,26 @@ const observationId = `obs-${ulid(Date.now()).slice(-10).toLowerCase()}`;
 node.on('peers', (peers) => log(`peers in range: ${peers.map((p) => `${p.deviceId}(${p.caps})`).join(', ') || 'none'}`));
 node.on('ack', (eventId, peer) => log(`delivered ${eventId.slice(-6)} to ${peer}`));
 node.on('rejected', (reason, from) => log(`rejected from ${from}: ${reason}`));
+const myEvents = new Set<string>();
 node.on('event', async (e, from) => {
-  if (!from || e.eventType !== 'ai.suggestion' || e.payload.observationId !== observationId) return;
+  if (!from) {
+    myEvents.add(e.eventId);
+    return;
+  }
+  if (e.eventType === 'sync.cloud_accepted') {
+    const mine = (e.payload.eventIds as string[]).filter((id) => myEvents.has(id));
+    if (mine.length) log(`cloud accepted ${mine.length} of my events (gateway ${e.payload.gatewayDeviceId})`);
+    return;
+  }
+  if (e.eventType === 'task.created') {
+    const assignee = e.payload.assigneeDeviceId;
+    if (assignee && assignee !== args.id) return;
+    log(`task from ${e.authorDeviceId}, approved by ${e.payload.approvedBy}: ${e.payload.description}`);
+    await node.append('task.status', { taskId: e.payload.taskId, status: 'acknowledged' });
+    log('acknowledged the task');
+    return;
+  }
+  if (e.eventType !== 'ai.suggestion' || e.payload.observationId !== observationId) return;
   const out = e.payload.output as AiObservationOutput;
   log(`suggestion from ${e.authorDeviceId} via ${from}: ${e.payload.route} · ${out.category} · [${out.tags.join(', ')}] · access ${out.accessState}`);
   log(`summary: ${out.summary}`);
@@ -50,9 +72,14 @@ node.on('event', async (e, from) => {
       confirmed: { category: out.category, tags: out.tags, accessState: out.accessState, summary: out.summary },
     });
     log('confirmed the suggestion as the responder');
-    setTimeout(() => finish(0), 3000);
+  }
+  const stay = Number(args.stay);
+  if (stay > 0) {
+    clearTimeout(timer);
+    log(`staying on air for ${stay}s to receive tasks`);
+    setTimeout(() => finish(0), stay * 1000);
   } else {
-    setTimeout(() => finish(0), 1000);
+    setTimeout(() => finish(0), args.confirm ? 3000 : 1000);
   }
 });
 

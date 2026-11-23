@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RadioSim Topology</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f5f2; --surface: #ffffff; --surface-2: #eceee9; --border: #c9cdc4;
+    --text: #1b1e1a; --muted: #4a5047; --accent: #b34700; --focus: #0b5cad;
+    --link: #0d6b3c; --cut: #a3221a; --range: rgb(29 79 145 / 0.08); --range-stroke: rgb(29 79 145 / 0.35);
+    --record: #b34700; --photo: #1d4f91; --other: #5c6159;
+    --node: #ffffff; --node-stroke: #1b1e1a; --ok-bg: #dcf2e4; --ok: #0d6b3c; --bad-bg: #fbe1de; --bad: #a3221a;
+    --sim-bg: #ebe3f7; --sim: #5b3f8c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #121411; --surface: #1b1e1a; --surface-2: #252922; --border: #3a3f37;
+      --text: #e9ece6; --muted: #b2b8ad; --accent: #ff9d4d; --focus: #7fb6ff;
+      --link: #7fe0a8; --cut: #ff9e94; --range: rgb(156 195 255 / 0.07); --range-stroke: rgb(156 195 255 / 0.35);
+      --record: #ff9d4d; --photo: #9cc3ff; --other: #b2b8ad;
+      --node: #252922; --node-stroke: #e9ece6; --ok-bg: #173524; --ok: #7fe0a8; --bad-bg: #431b17; --bad: #ff9e94;
+      --sim-bg: #2e2445; --sim: #cdb6ff;
+    }
+  }
+  html { font-size: 100%; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 1rem; line-height: 1.5; background: var(--bg); color: var(--text); }
+  h1 { font-size: clamp(1.25rem, 1.6vw, 1.6rem); margin: 0; line-height: 1.2; }
+  h2 { font-size: clamp(1.05rem, 1.2vw, 1.25rem); margin: 0 0 0.5rem; }
+  header { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; padding: 0.75rem 1rem; background: var(--surface); border-bottom: 1px solid var(--border); }
+  header .sub { color: var(--muted); }
+  .badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 0.1rem 0.6rem; font-size: 0.875rem; font-weight: 600; background: var(--sim-bg); color: var(--sim); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(17rem, 22rem); gap: 0.75rem; padding: 0.75rem; height: calc(100vh - 4.5rem); min-height: 28rem; }
+  aside.panel { overflow: auto; }
+  @media (max-width: 52rem) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 60vh auto; height: auto; padding: 0.75rem 1rem; } }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.75rem; }
+  .stage { padding: 0; position: relative; min-height: 20rem; overflow: hidden; }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; user-select: none; }
+  .hint { position: absolute; left: 0.5rem; bottom: 0.5rem; font-size: 0.875rem; background: var(--surface); border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.25rem 0.6rem; color: var(--muted); }
+  button { font: inherit; color: inherit; min-height: 2.5rem; padding: 0.35rem 0.8rem; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--surface); cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+  li.node { border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.5rem 0.6rem; display: grid; gap: 0.35rem; }
+  li.node[aria-current="true"] { border-color: var(--accent); box-shadow: inset 0.25rem 0 0 var(--accent); }
+  .row { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+  .pill { border-radius: 999px; padding: 0.05rem 0.55rem; font-size: 0.8125rem; font-weight: 600; background: var(--surface-2); color: var(--muted); }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.bad { background: var(--bad-bg); color: var(--bad); }
+  .muted { color: var(--muted); font-size: 0.9375rem; }
+  label.range { display: grid; gap: 0.25rem; font-weight: 600; margin: 0.5rem 0 1rem; }
+  input[type=range] { width: 100%; }
+  .stats { display: grid; grid-template-columns: max-content 1fr; gap: 0.1rem 0.75rem; font-size: 0.9375rem; margin-bottom: 1rem; }
+  .stats dt { color: var(--muted); } .stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .legend { display: flex; flex-wrap: wrap; gap: 0.75rem; font-size: 0.875rem; color: var(--muted); margin-top: 0.75rem; }
+  .sw { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 50%; vertical-align: -0.1rem; margin-right: 0.25rem; }
+  text { fill: var(--text); font-size: 13px; }
+  .conn { font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>RadioSim</h1>
+  <span class="badge">Simulated radio</span>
+  <span class="sub">Who can hear whom. Range, partitions and uplinks here are simulated; the apps and their sync are real.</span>
+  <span class="conn" id="conn" role="status">connecting…</span>
+</header>
+<main>
+  <section class="panel stage" aria-label="Topology">
+    <svg id="svg" role="img" aria-label="Devices and radio links"></svg>
+    <div class="hint">Drag a device to move it · click a link to cut it · click a red dashed link to restore it</div>
+  </section>
+  <aside class="panel" aria-label="Controls">
+    <h2>Radio</h2>
+    <label class="range">Range <span id="rangeVal" class="muted"></span>
+      <input id="range" type="range" min="20" max="400" step="10" />
+    </label>
+    <dl class="stats">
+      <dt>Frames relayed</dt><dd id="relayed">0</dd>
+      <dt>Frames dropped</dt><dd id="dropped">0</dd>
+      <dt>Bytes carried</dt><dd id="bytes">0</dd>
+    </dl>
+    <h2>Devices</h2>
+    <ul id="nodes"></ul>
+    <div class="legend" aria-hidden="true">
+      <span><span class="sw" style="background:var(--record)"></span>records</span>
+      <span><span class="sw" style="background:var(--photo)"></span>photo bytes</span>
+      <span><span class="sw" style="background:var(--other)"></span>hello / inventory / ack</span>
+    </div>
+  </aside>
+</main>
+<script>
+(() => {
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.getElementById('svg');
+  const listEl = document.getElementById('nodes');
+  const conn = document.getElementById('conn');
+  const rangeEl = document.getElementById('range');
+  let snap = { rangeM: 120, nodes: [], links: [], overrides: [], stats: { relayed: 0, dropped: 0, bytes: 0 } };
+  let view = { minX: -150, minY: -150, w: 300, h: 300 };
+  let drag = null; // { id, moved }
+  let selected = null;
+
+  const post = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    .then((r) => r.json()).then((s) => { if (s && s.nodes) { snap = s; render(); } }).catch(() => {});
+
+  const capsLabel = (c) => (c === 'image+text' ? 'model: image + text' : c === 'text' ? 'model: text' : 'no model');
+  const platformLetter = (p) => ({ web: 'W', android: 'A', ios: 'i', node: 'S' })[p] || '?';
+  const key = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
+
+  function fit() {
+    if (drag) return;
+    const r = snap.rangeM;
+    const xs = snap.nodes.map((n) => n.x), ys = snap.nodes.map((n) => n.y);
+    const minX = Math.min(-r, ...xs) - r * 0.6, maxX = Math.max(r, ...xs) + r * 0.6;
+    const minY = Math.min(-r, ...ys) - r * 0.6, maxY = Math.max(r, ...ys) + r * 0.6;
+    view = { minX, minY, w: maxX - minX, h: maxY - minY };
+    svg.setAttribute('viewBox', `${minX} ${minY} ${view.w} ${view.h}`);
+  }
+  // metres per screen pixel; the viewBox is letterboxed (meet), so the larger ratio wins
+  const px = () => Math.max(view.w / Math.max(svg.clientWidth, 1), view.h / Math.max(svg.clientHeight, 1));
+
+  function el(tag, attrs, parent) {
+    const e = document.createElementNS(svgNS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    parent && parent.appendChild(e);
+    return e;
+  }
+
+  function render() {
+    fit();
+    const s = px();
+    svg.replaceChildren();
+    const byId = new Map(snap.nodes.map((n) => [n.id, n]));
+    const ranges = el('g', {}, svg), links = el('g', {}, svg), pulses = el('g', { id: 'pulses' }, svg), nodes = el('g', {}, svg);
+
+    for (const n of snap.nodes) el('circle', { cx: n.x, cy: n.y, r: snap.rangeM, fill: 'var(--range)', stroke: 'var(--range-stroke)', 'stroke-width': s, 'stroke-dasharray': `${4 * s} ${4 * s}` }, ranges);
+
+    const drawn = new Set();
+    for (const [a, b] of snap.links) {
+      const A = byId.get(a), B = byId.get(b);
+      if (!A || !B) continue;
+      drawn.add(key(a, b));
+      const line = el('line', { x1: A.x, y1: A.y, x2: B.x, y2: B.y, stroke: 'var(--link)', 'stroke-width': 3 * s, 'stroke-linecap': 'round', style: 'cursor:pointer' }, links);
+      el('title', {}, line).textContent = `${A.label} ↔ ${B.label}: linked (click to cut)`;
+      line.addEventListener('click', () => post('/api/link', { a, b, mode: 'down' }));
+    }
+    for (const o of snap.overrides) {
+      if (o.mode !== 'down') continue;
+      const A = byId.get(o.a), B = byId.get(o.b);
+      if (!A || !B) continue;
+      const line = el('line', { x1: A.x, y1: A.y, x2: B.x, y2: B.y, stroke: 'var(--cut)', 'stroke-width': 3 * s, 'stroke-dasharray': `${6 * s} ${5 * s}`, style: 'cursor:pointer' }, links);
+      el('title', {}, line).textContent = `${A.label} ↔ ${B.label}: cut (click to restore)`;
+      line.addEventListener('click', () => post('/api/link', { a: o.a, b: o.b, mode: 'auto' }));
+    }
+
+    for (const n of snap.nodes) {
+      const g = el('g', { transform: `translate(${n.x} ${n.y})`, style: 'cursor:grab', tabindex: '0', role: 'button', 'aria-label': `${n.label}, ${capsLabel(n.caps)}, uplink ${n.internet ? 'on' : 'off'}` }, nodes);
+      const R = 16 * s;
+      if (n.caps !== 'none') el('circle', { r: R * 1.45, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2.5 * s }, g);
+      el('circle', { r: R, fill: 'var(--node)', stroke: n.id === selected ? 'var(--accent)' : 'var(--node-stroke)', 'stroke-width': (n.id === selected ? 3 : 1.5) * s }, g);
+      const t = el('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central', style: `font-size:${14 * s}px;font-weight:700` }, g);
+      t.textContent = platformLetter(n.platform);
+      const lbl = el('text', { y: R * 2.4, 'text-anchor': 'middle', style: `font-size:${13 * s}px;font-weight:600` }, g);
+      lbl.textContent = n.label;
+      const sub = el('text', { y: R * 3.5, 'text-anchor': 'middle', style: `font-size:${11.5 * s}px;fill:var(--muted)` }, g);
+      sub.textContent = `${n.id} · ${capsLabel(n.caps)} · uplink ${n.internet ? 'on' : 'off'}`;
+      g.addEventListener('pointerdown', (e) => { drag = { id: n.id, moved: false, sx: e.clientX, sy: e.clientY }; svg.setPointerCapture(e.pointerId); });
+      g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { selected = n.id; render(); } });
+    }
+    renderList();
+    rangeEl.value = String(snap.rangeM);
+    document.getElementById('rangeVal').textContent = `${snap.rangeM} m`;
+    document.getElementById('relayed').textContent = snap.stats.relayed.toLocaleString();
+    document.getElementById('dropped').textContent = snap.stats.dropped.toLocaleString();
+    document.getElementById('bytes').textContent = (snap.stats.bytes / 1024).toFixed(0) + ' KB';
+  }
+
+  function renderList() {
+    listEl.replaceChildren();
+    if (!snap.nodes.length) {
+      const li = document.createElement('li');
+      li.className = 'muted';
+      li.textContent = 'No devices yet. Start Command web, a simulator or field-sim.';
+      listEl.appendChild(li);
+    }
+    for (const n of snap.nodes) {
+      const li = document.createElement('li');
+      li.className = 'node';
+      li.setAttribute('aria-current', String(n.id === selected));
+      const peers = snap.links.filter(([a, b]) => a === n.id || b === n.id).length;
+      li.innerHTML = `<strong></strong><span class="row"><span class="pill"></span><span class="pill ${n.caps !== 'none' ? 'ok' : ''}"></span><span class="pill ${n.internet ? 'ok' : 'bad'}"></span></span><span class="row"></span>`;
+      li.querySelector('strong').textContent = `${n.label} · ${n.id}`;
+      const pills = li.querySelectorAll('.pill');
+      pills[0].textContent = `${n.platform} · ${peers} in range`;
+      pills[1].textContent = capsLabel(n.caps);
+      pills[2].textContent = n.internet ? 'uplink on' : 'uplink off';
+      const actions = li.querySelectorAll('.row')[1];
+      const b1 = document.createElement('button');
+      b1.textContent = n.internet ? 'Cut uplink' : 'Restore uplink';
+      b1.addEventListener('click', () => post('/api/internet', { id: n.id, on: !n.internet }));
+      const b2 = document.createElement('button');
+      b2.textContent = 'Isolate';
+      b2.title = 'Cut every radio link to this device';
+      b2.addEventListener('click', async () => { for (const o of snap.nodes) if (o.id !== n.id) await post('/api/link', { a: n.id, b: o.id, mode: 'down' }); });
+      const b3 = document.createElement('button');
+      b3.textContent = 'Reconnect';
+      b3.title = 'Return this device’s links to range-based';
+      b3.addEventListener('click', async () => { for (const o of snap.nodes) if (o.id !== n.id) await post('/api/link', { a: n.id, b: o.id, mode: 'auto' }); });
+      actions.append(b1, b2, b3);
+      listEl.appendChild(li);
+    }
+  }
+
+  function toWorld(e) {
+    const pt = svg.createSVGPoint();
+    pt.x = e.clientX; pt.y = e.clientY;
+    return pt.matrixTransform(svg.getScreenCTM().inverse());
+  }
+  let lastMove = 0;
+  svg.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 3) drag.moved = true;
+    if (!drag.moved) return;
+    const p = toWorld(e);
+    const n = snap.nodes.find((x) => x.id === drag.id);
+    if (n) { n.x = Math.round(p.x); n.y = Math.round(p.y); }
+    const now = performance.now();
+    if (now - lastMove > 80) { lastMove = now; post('/api/move', { id: drag.id, x: Math.round(p.x), y: Math.round(p.y) }); }
+    render();
+  });
+  svg.addEventListener('pointerup', (e) => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (d.moved) { const p = toWorld(e); post('/api/move', { id: d.id, x: Math.round(p.x), y: Math.round(p.y) }); }
+    else { selected = selected === d.id ? null : d.id; render(); }
+  });
+
+  rangeEl.addEventListener('change', () => post('/api/range', { rangeM: Number(rangeEl.value) }));
+
+  function pulse(m) {
+    const A = snap.nodes.find((n) => n.id === m.from), B = snap.nodes.find((n) => n.id === m.to);
+    const layer = document.getElementById('pulses');
+    if (!A || !B || !layer || !m.delivered) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const color = m.kind === 'events' ? 'var(--record)' : m.kind === 'blob' ? 'var(--photo)' : 'var(--other)';
+    const r = (m.kind === 'blob' ? 9 : m.kind === 'events' ? 7 : 4) * px();
+    const dot = el('circle', { r, fill: color, cx: A.x, cy: A.y }, layer);
+    const start = performance.now(), dur = m.kind === 'blob' ? 900 : 600;
+    const step = (t) => {
+      const k = Math.min(1, (t - start) / dur);
+      dot.setAttribute('cx', A.x + (B.x - A.x) * k);
+      dot.setAttribute('cy', A.y + (B.y - A.y) * k);
+      if (k < 1) requestAnimationFrame(step); else dot.remove();
+    };
+    requestAnimationFrame(step);
+  }
+
+  function connect() {
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/control`);
+    ws.onopen = () => { conn.textContent = 'live'; };
+    ws.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.type === 'traffic') return pulse(m);
+      if (m.nodes) { if (!drag) { snap = m; render(); } }
+    };
+    ws.onclose = () => { conn.textContent = 'disconnected, retrying…'; setTimeout(connect, 1500); };
+  }
+  window.addEventListener('resize', render);
+  render();
+  connect();
+})();
+</script>
+</body>
+</html>

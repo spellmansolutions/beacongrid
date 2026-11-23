@@ -1,0 +1,110 @@
+rules_version = '2';
+
+// BeaconGrid Firestore rules.
+//
+// Firestore is the cloud copy of the RescueMesh journal, not the source of truth: devices keep
+// their own journals and any member acting as a gateway uploads what it holds, including events
+// authored by other devices. So the rules check *membership and shape*, never "author == caller".
+//
+//   incidents/{id}                    incident record (created by an administrator)
+//   incidents/{id}/private/config     join codes; no client can read it, rules can
+//   incidents/{id}/members/{uid}      membership; created once by the user with a valid code
+//   incidents/{id}/events/{eventId}   immutable sealed envelopes (append-only)
+//   incidents/{id}/blobs/{hashHex}    immutable photo bytes, content-addressed
+//
+// Nothing is ever updated or deleted by a client: the journal is append-only.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function memberDoc(incidentId) {
+      return /databases/$(database)/documents/incidents/$(incidentId)/members/$(request.auth.uid);
+    }
+    function isMember(incidentId) {
+      return signedIn() && exists(memberDoc(incidentId));
+    }
+    function isCommander(incidentId) {
+      return isMember(incidentId) && get(memberDoc(incidentId)).data.role == 'commander';
+    }
+    function config(incidentId) {
+      return get(/databases/$(database)/documents/incidents/$(incidentId)/private/config).data;
+    }
+
+    match /incidents/{incidentId} {
+      allow read: if isMember(incidentId);
+      allow write: if false;
+
+      match /private/{doc} {
+        allow read, write: if false;
+      }
+
+      match /members/{uid} {
+        allow read: if isMember(incidentId);
+        // Join once, as yourself, with the code for the role you claim. No role changes later.
+        allow create: if signedIn()
+          && uid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['role', 'deviceId', 'label', 'joinCode', 'joinedAt'])
+          && request.resource.data.deviceId is string
+          && request.resource.data.deviceId.size() <= 64
+          && request.resource.data.label is string
+          && request.resource.data.label.size() <= 80
+          && request.resource.data.joinedAt == request.time
+          && (
+            (request.resource.data.role == 'responder' && request.resource.data.joinCode == config(incidentId).joinCode)
+            || (request.resource.data.role == 'commander' && request.resource.data.joinCode == config(incidentId).commanderCode)
+          );
+        allow update, delete: if false;
+      }
+
+      match /events/{eventId} {
+        allow read: if isMember(incidentId);
+        allow create: if isMember(incidentId)
+          && validEnvelope(incidentId, eventId, request.resource.data)
+          && (!(request.resource.data.eventType in ['task.created', 'lead.disposition']) || isCommander(incidentId))
+          && request.resource.data.uploadedBy == request.auth.uid
+          && request.resource.data.uploadedAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /blobs/{hashHex} {
+        allow read: if isMember(incidentId);
+        allow create: if isMember(incidentId)
+          && hashHex.matches('^[0-9a-f]{64}$')
+          && request.resource.data.keys().hasOnly(['hash', 'mime', 'size', 'dataB64', 'uploadedBy', 'uploadedAt'])
+          && request.resource.data.hash == 'sha256:' + hashHex
+          && request.resource.data.mime in ['image/jpeg', 'image/png']
+          && request.resource.data.size is int
+          && request.resource.data.size > 0
+          && request.resource.data.size <= 700000
+          && request.resource.data.dataB64 is string
+          && request.resource.data.dataB64.size() <= 940000
+          && request.resource.data.uploadedBy == request.auth.uid
+          && request.resource.data.uploadedAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // The sealed envelope, as defined in packages/event-schema/schema/envelope.schema.json.
+    // The content hash itself is verified by every client on import; rules check its shape.
+    function validEnvelope(incidentId, eventId, d) {
+      return d.keys().hasOnly(['schemaVersion', 'eventId', 'incidentId', 'eventType', 'authorDeviceId',
+                                'occurredAt', 'recordedAt', 'payload', 'contentHash', 'signature',
+                                'uploadedBy', 'uploadedAt'])
+        && d.schemaVersion == 2
+        && d.eventId == eventId
+        && eventId.matches('^[0-9A-HJKMNP-TV-Z]{26}$')
+        && d.incidentId == incidentId
+        && d.eventType in ['observation.created', 'observation.confirmed', 'ai.suggestion',
+                           'sync.cloud_accepted', 'lead.proposed', 'lead.disposition',
+                           'task.created', 'task.status']
+        && d.authorDeviceId is string && d.authorDeviceId.size() <= 64
+        && d.occurredAt is string && d.recordedAt is string
+        && d.payload is map
+        && d.contentHash.matches('^sha256:[0-9a-f]{64}$')
+        && (d.signature == null || d.signature is string);
+    }
+  }
+}

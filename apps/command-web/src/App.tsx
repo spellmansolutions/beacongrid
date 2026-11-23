@@ -3,6 +3,8 @@ import type { CommandNode, Snapshot } from './state/commandNode.ts';
 import { ActivityLog } from './ui/ActivityLog.tsx';
 import { AddReport } from './ui/AddReport.tsx';
 import { Inspector } from './ui/Inspector.tsx';
+import { LeadsPanel } from './ui/LeadsPanel.tsx';
+import { TasksPanel } from './ui/TasksPanel.tsx';
 import { MapView } from './ui/MapView.tsx';
 import { Queue } from './ui/Queue.tsx';
 
@@ -24,10 +26,32 @@ function ModelPill({ snap, node }: { snap: Snapshot; node: CommandNode }) {
   );
 }
 
+function CloudPill({ snap }: { snap: Snapshot }) {
+  const c = snap.cloud;
+  const [cls, text] =
+    c.kind === 'synced'
+      ? ['ok', `Cloud: in sync (${c.events} events)`]
+      : c.kind === 'syncing'
+        ? ['warn', `Cloud: uploading ${c.pending}`]
+        : c.kind === 'connecting'
+          ? ['warn', 'Cloud: joining incident']
+          : c.kind === 'offline'
+            ? ['bad', 'Cloud: offline, journal local']
+            : c.kind === 'error'
+              ? ['bad', 'Cloud: error']
+              : ['', `Cloud: off (${c.reason})`];
+  return (
+    <span className={`pill ${cls}`} title={c.kind === 'error' ? c.message : undefined}>
+      {text}
+    </span>
+  );
+}
+
 export function App({ node }: { node: CommandNode }) {
   const snap = useSyncExternalStore(node.subscribe, node.getSnapshot);
   const [selectedId, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [tab, setTab] = useState<'obs' | 'leads' | 'tasks'>('obs');
 
   const observations = useMemo(
     () => [...snap.view.observations.values()].sort((a, b) => (a.occurredAt < b.occurredAt ? 1 : -1)),
@@ -53,6 +77,7 @@ export function App({ node }: { node: CommandNode }) {
           <span className={`pill ${snap.uplink ? 'ok' : 'bad'}`}>
             Uplink: {snap.uplink ? 'online' : !snap.online ? 'offline' : 'cut in RadioSim'}
           </span>
+          <CloudPill snap={snap} />
           <ModelPill snap={snap} node={node} />
           <button
             onClick={() => {
@@ -68,7 +93,28 @@ export function App({ node }: { node: CommandNode }) {
         assessment. All incident data is simulated.
       </div>
       <main className="main">
-        <Queue snap={snap} observations={observations} selectedId={selectedId} onSelect={setSelected} onAdd={() => setAdding(true)} />
+        <section className="panel queue" aria-label="Reports, leads and tasks">
+          <div className="tabs" role="tablist">
+            {(
+              [
+                ['obs', `Observations (${observations.length})`],
+                ['leads', `Leads (${snap.view.leads.size})`],
+                ['tasks', `Tasks (${snap.view.tasks.size})`],
+              ] as const
+            ).map(([id, text]) => (
+              <button key={id} role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls={`panel-${id}`} onClick={() => setTab(id)}>
+                {text}
+              </button>
+            ))}
+          </div>
+          <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+            {tab === 'obs' && (
+              <Queue snap={snap} observations={observations} selectedId={selectedId} onSelect={setSelected} onAdd={() => setAdding(true)} />
+            )}
+            {tab === 'leads' && <LeadsPanel snap={snap} node={node} onSelect={setSelected} />}
+            {tab === 'tasks' && <TasksPanel snap={snap} />}
+          </div>
+        </section>
         <section className="panel mapwrap" aria-label="Map">
           <MapView observations={observations} selectedId={selectedId} onSelect={setSelected} />
         </section>

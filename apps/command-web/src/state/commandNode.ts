@@ -10,8 +10,9 @@ import {
   type PeerInfo,
 } from '@beacongrid/mesh-core';
 import { connectRadioSim } from '@beacongrid/mesh-core/radiosim';
-import { NoRouteError, onDeviceModelState, prepareOnDeviceModel, tagPhoto, type ModelState, type Purpose } from '../ai/router.ts';
-import { loadPolicy, POLICY_DEFAULTS, type Policy } from '../firebase.ts';
+import { correlate, NoRouteError, onDeviceModelState, prepareOnDeviceModel, tagPhoto, type ModelState, type Purpose } from '../ai/router.ts';
+import { Gateway, type CloudState } from '../cloud/gateway.ts';
+import { firebaseConfigured, loadPolicy, POLICY_DEFAULTS, type Policy } from '../firebase.ts';
 import { deleteIdbStore, journalDbName, openIdbStore, type IdbStore } from '../journal/idbStore.ts';
 
 /**
@@ -56,12 +57,17 @@ export interface Snapshot {
   blobs: Set<string>;
   receivedAt: Map<string, Date>;
   aiStatus: Map<string, AiStatus>;
+  cloud: CloudState;
+  correlating: boolean;
+  commanderName: string;
   log: LogEntry[];
 }
 
 const RADIOSIM_URL = import.meta.env.VITE_RADIOSIM_URL || 'ws://127.0.0.1:8787';
 /** Give the author's own device a moment to publish its suggestion before we step in. */
 const PEER_GRACE_MS = 1200;
+/** Extra wait per better-placed tagging station in range. */
+const PEER_TURN_MS = 4000;
 
 function deviceIdentity(): { deviceId: string; label: string } {
   const key = 'beacongrid.device';
@@ -91,6 +97,7 @@ export class CommandNode {
   private inFlight = new Set<string>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private blobUrls = new Map<string, string>();
+  private gateway: Gateway | null = null;
 
   constructor() {
     const { deviceId, label } = deviceIdentity();
@@ -112,6 +119,9 @@ export class CommandNode {
       blobs: new Set(),
       receivedAt: new Map(),
       aiStatus: new Map(),
+      cloud: { kind: 'off', reason: 'starting' },
+      correlating: false,
+      commanderName: loadCommanderName(),
       log: [],
     };
   }
@@ -149,6 +159,21 @@ export class CommandNode {
     setInterval(() => void this.pollModel(), 5000);
 
     this.connectRadio();
+    if (firebaseConfigured) {
+      this.gateway = new Gateway({
+        incidentId: DEMO_INCIDENT,
+        deviceId: this.snap.deviceId,
+        label: this.snap.label,
+        node: () => this.node,
+        store: () => this.store,
+        onState: (cloud) => this.set({ cloud }),
+        log: (kind, text) => this.log(kind, text),
+      });
+      this.gateway.start();
+      void this.gateway.setUplink(this.snap.uplink);
+    } else {
+      this.set({ cloud: { kind: 'off', reason: 'Firebase not configured' } });
+    }
     void loadPolicy().then((policy) => {
       this.set({ policy });
       this.log('info', `Routing policy loaded: capture tags ${policy.route_capture_tags.toLowerCase()}`);
@@ -197,6 +222,7 @@ export class CommandNode {
       url: RADIOSIM_URL,
       label: this.snap.label,
       platform: 'web',
+      internet: true,
       onStatus: (radio) => {
         this.set({ radio });
         if (radio === 'closed') this.set({ peers: [] });
@@ -218,6 +244,7 @@ export class CommandNode {
     const uplink = this.snap.online && this.snap.simUplink;
     if (uplink !== this.snap.uplink) {
       this.set({ uplink });
+      void this.gateway?.setUplink(uplink);
       this.scheduleTagging();
     }
   }
@@ -272,6 +299,7 @@ export class CommandNode {
   private async refresh(): Promise<void> {
     const [events, acks, blobs] = await Promise.all([this.store.allEvents(), this.store.allAcks(), this.store.listBlobs()]);
     this.set({ events, view: projectIncident(events), acks, blobs: new Set(blobs.map((b) => b.hash)) });
+    this.gateway?.kick();
   }
 
   async blobUrl(hash: string): Promise<string | null> {
@@ -319,11 +347,91 @@ export class CommandNode {
     await this.runAi(obs, 'capture_tags', true);
   }
 
+  // ---- leads and tasks ----------------------------------------------------------
+
+  /** Stored as typed (trimming per keystroke would eat spaces); trimmed where it is used. */
+  setCommanderName(name: string): void {
+    const clean = name.slice(0, 60);
+    try {
+      localStorage.setItem('beacongrid.commander', clean);
+    } catch {
+      /* ignore */
+    }
+    this.set({ commanderName: clean });
+  }
+
+  /** Cloud correlation across every general report. Proposals only: a person decides. */
+  async findLeads(): Promise<void> {
+    if (this.snap.correlating) return;
+    this.set({ correlating: true });
+    try {
+      const r = await correlate([...this.snap.view.observations.values()], INCIDENT_CENTRE, {
+        policy: this.snap.policy,
+        uplink: this.snap.uplink,
+      });
+      for (const l of r.leads) {
+        await this.node.append('lead.proposed', {
+          leadId: `lead-${ulid(Date.now()).slice(-10).toLowerCase()}`,
+          ...l,
+          route: 'IN_CLOUD',
+          model: r.model,
+          promptVersion: r.promptVersion,
+          latencyMs: r.latencyMs,
+        });
+      }
+      this.log(
+        'ai',
+        `Correlation: ${r.leads.length} lead${r.leads.length === 1 ? '' : 's'} proposed (IN_CLOUD, ${r.latencyMs} ms)` +
+          (r.dropped ? `; ${r.dropped} dropped for bad citations` : ''),
+      );
+    } catch (err) {
+      this.log('warn', `Correlation not run: ${(err as Error).message}`);
+    } finally {
+      this.set({ correlating: false });
+    }
+  }
+
+  async disposeLead(leadId: string, disposition: 'accepted' | 'dismissed'): Promise<void> {
+    const by = this.snap.commanderName.trim();
+    if (!by) throw new Error('Enter the commander name first');
+    await this.node.append('lead.disposition', { leadId, disposition, by });
+  }
+
+  /** A person approves a task; only then does it exist. AI never dispatches. */
+  async approveTask(t: { description: string; leadId: string | null; observationIds: string[]; assigneeDeviceId: string | null }) {
+    const approvedBy = this.snap.commanderName.trim();
+    if (!approvedBy) throw new Error('Enter the commander name first');
+    await this.node.append('task.created', {
+      taskId: `task-${ulid(Date.now()).slice(-10).toLowerCase()}`,
+      description: t.description.trim().slice(0, 200),
+      ...(t.leadId ? { leadId: t.leadId } : {}),
+      observationIds: t.observationIds,
+      ...(t.assigneeDeviceId ? { assigneeDeviceId: t.assigneeDeviceId } : {}),
+      approvedBy,
+    });
+    this.log('info', `Task approved by ${approvedBy}${t.assigneeDeviceId ? ` for ${t.assigneeDeviceId}` : ''}`);
+  }
+
   // ---- inference follows the mesh ----------------------------------------------
+
+  /**
+   * Several stations may be able to tag the same photo. The best-placed one goes first: a
+   * device with an on-device image model, then any commander station (cloud), lowest id
+   * breaking ties. Others wait their turn and usually find the suggestion already there.
+   */
+  private taggingRank(): number {
+    const score = (caps: string, role: string) => (caps === 'image+text' ? 2 : role === 'commander' ? 1 : 0);
+    const mine = score(this.capsFor(this.snap.modelState), 'commander');
+    return this.snap.peers.filter((p) => {
+      if (!p.compatible) return false;
+      const theirs = score(p.caps, p.role);
+      return theirs > mine || (theirs === mine && p.deviceId < this.snap.deviceId);
+    }).length;
+  }
 
   private scheduleTagging(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = setTimeout(() => void this.tagUntagged(), PEER_GRACE_MS);
+    this.retryTimer = setTimeout(() => void this.tagUntagged(), PEER_GRACE_MS + this.taggingRank() * PEER_TURN_MS);
   }
 
   private async tagUntagged(): Promise<void> {
@@ -385,6 +493,14 @@ export class CommandNode {
     if (status) aiStatus.set(observationId, status);
     else aiStatus.delete(observationId);
     this.set({ aiStatus });
+  }
+}
+
+function loadCommanderName(): string {
+  try {
+    return localStorage.getItem('beacongrid.commander') ?? '';
+  } catch {
+    return '';
   }
 }
 

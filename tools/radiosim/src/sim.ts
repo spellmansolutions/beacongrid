@@ -43,6 +43,7 @@ interface Entry {
 const key = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 export class RadioSim {
+  private remembered = new Map<string, { x: number; y: number; internet: boolean }>();
   rangeM: number;
   readonly stats = { relayed: 0, dropped: 0, bytes: 0 };
   private nodes = new Map<string, Entry>();
@@ -62,9 +63,12 @@ export class RadioSim {
   /** A device comes on air. New devices start clustered together, so they are in range by default. */
   join(info: Partial<SimNodeInfo> & { id: string }, send: (out: SimOut) => void): void {
     if (this.nodes.has(info.id)) this.leave(info.id);
+    // A device that reconnects (new caps, app restart) keeps its place and uplink state.
+    const prev = this.remembered.get(info.id);
     const n = this.nodes.size;
     const angle = (n * 2 * Math.PI) / 6;
-    const r = this.rangeM / 4;
+    // Spread new devices on a circle small enough (0.45 × range) that every pair stays in range.
+    const r = this.rangeM * 0.45;
     this.nodes.set(info.id, {
       send,
       info: {
@@ -73,15 +77,18 @@ export class RadioSim {
         platform: info.platform ?? 'unknown',
         role: info.role ?? 'responder',
         caps: info.caps ?? 'none',
-        x: info.x ?? Math.round(Math.cos(angle) * r),
-        y: info.y ?? Math.round(Math.sin(angle) * r),
-        internet: info.internet ?? false,
+        x: info.x ?? prev?.x ?? Math.round(Math.cos(angle) * r),
+        y: info.y ?? prev?.y ?? Math.round(Math.sin(angle) * r),
+        internet: prev?.internet ?? info.internet ?? false,
       },
     });
+    send({ type: 'env', internet: this.nodes.get(info.id)!.info.internet });
     this.recompute();
   }
 
   leave(id: string): void {
+    const n = this.nodes.get(id);
+    if (n) this.remembered.set(id, { x: n.info.x, y: n.info.y, internet: n.info.internet });
     if (!this.nodes.delete(id)) return;
     this.recompute();
   }

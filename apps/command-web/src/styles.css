@@ -147,6 +147,11 @@ select, input[type='text'], textarea {
 .badge.sim { background: var(--sim-bg); color: var(--sim); }
 .badge.neutral { background: var(--surface-2); color: var(--text-muted); }
 
+/* ---- tabs -------------------------------------------------------------- */
+.tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+.tabs button { border: none; border-bottom: 3px solid transparent; border-radius: 0; background: none; font-weight: 600; color: var(--text-muted); padding: 0.4rem 0.6rem; }
+.tabs button[aria-selected='true'] { color: var(--text); border-bottom-color: var(--accent); }
+
 /* ---- queue ------------------------------------------------------------- */
 .queue ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
 .queue li button {

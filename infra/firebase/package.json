@@ -1,0 +1,16 @@
+{
+  "name": "@beacongrid/firebase-infra",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Firestore rules, indexes, Remote Config template and their emulator tests",
+  "scripts": {
+    "test:rules": "cd ../.. && npx -y firebase-tools emulators:exec --only firestore --project demo-beacongrid \"node --test infra/firebase/test/*.test.ts\""
+  },
+  "devDependencies": {
+    "@beacongrid/mesh-core": "0.1.0",
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0"
+  }
+}
