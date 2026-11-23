@@ -26,7 +26,7 @@ Work in progress. This section lists what exists in the repository today.
 | Firebase project `beacongrid-hybrid` (AI Logic with Gemini Developer API, App Check enforced, anonymous Auth, Firestore, Remote Config) | Live; Firestore rules (6 emulator tests) and Remote Config template deployed from `infra/firebase/` |
 | Hosted Command web: https://beacongrid-hybrid.web.app (Firebase Hosting; App Check via reCAPTCHA Enterprise) | Live; cloud sync, leads and AI Logic verified on the public URL. The simulated mesh needs RadioSim running locally |
 | `apps/field-ios` — SwiftUI field app: journal-first capture, Apple Foundation Models note structuring (on-device, `@Generable`), cloud Gemini via Firebase AI Logic on the same session API, person-related privacy gate, photo hand-off to the mesh, tasks inbox; `BeaconGridKit` Swift package (8 tests, verifies TypeScript-sealed envelopes) | Working in the iOS 27 Simulator: on-device structuring verified, joined the mesh, photo tagged by Command web and returned, cloud acceptance and task round trip verified |
-| `apps/field-android` | Not started |
+| `apps/field-android` — Kotlin/Compose field app: journal-first photo capture, Firebase AI Logic hybrid model (`OnDeviceConfig`, Gemini Nano status/download, route from `inferenceSource`), privacy gate, offline hand-off to the mesh, tasks; `:mesh` module (13 JVM tests, verifies TypeScript-sealed envelopes) | Working on emulators: cloud fallback verified, two emulators and the iOS Simulator converged; on-device Nano needs a supported phone (stretch S1) |
 
 ## Run what exists
 
@@ -93,6 +93,29 @@ SIMCTL_CHILD_FIRAAppCheckDebugToken=<token> SIMCTL_CHILD_BEACONGRID_RADIOSIM_URL
 Apple's on-device model runs in the Simulator when the host Mac has Apple Intelligence enabled.
 Debug builds accept `BEACONGRID_AUTOREPORT` (and `_PHOTO`, `_PERSON`) and `BEACONGRID_AUTOACK`
 launch variables so scripted runs can file a report and acknowledge tasks without tapping.
+
+### Android field app (emulators)
+
+```sh
+cd apps/field-android
+./gradlew :mesh:test            # canonical JSON, envelopes, mesh, contract, projection
+./gradlew :app:assembleDebug    # needs Android SDK platform 37.1
+```
+
+`apps/field-android/local.properties` (gitignored) holds `sdk.dir` and the Android app's Firebase
+values: `beacongrid.firebase.apiKey`, `beacongrid.firebase.appId`, `beacongrid.firebase.projectId`
+and optionally `beacongrid.radiosim.url` (default `ws://10.0.2.2:8787`, the emulator's alias for
+the host, so emulators reach a local RadioSim with no network changes). Debug builds use the App
+Check debug provider; register the token the app logs (`Firebase App Check debug token:`).
+Debug builds accept intent extras for scripted runs:
+
+```sh
+adb shell am start -n org.beacongrid.field/.MainActivity --es autoreport "'note text'" \
+  --es autoreport_photo files/photo.jpg --ez autoack true
+```
+
+Emulators have no Gemini Nano: the app reports "no on-device model", tags in the cloud when it has
+an uplink, and hands photos to the mesh when it does not.
 
 ### Cloud gateway, leads and tasks
 
