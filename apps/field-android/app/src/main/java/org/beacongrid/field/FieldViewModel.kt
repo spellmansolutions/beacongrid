@@ -17,6 +17,7 @@ import java.io.File
 import java.time.Instant
 import java.util.UUID
 import kotlin.random.Random
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,6 +86,8 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   private lateinit var store: FileStore
   private lateinit var node: MeshNode
   private var transport: RadioSimTransport? = null
+  /** Completed once the journal and mesh node exist; nothing touches them before. */
+  private val ready = CompletableDeferred<Unit>()
   var radioSimUrl: String = prefs.getString("radioSimUrl", null) ?: BuildConfig.RADIOSIM_URL
     private set
 
@@ -100,6 +103,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
       val model = FieldAI.modelState()
       _state.update { it.copy(model = model) }
       makeNode(model)
+      ready.complete(Unit)
       refresh()
       watchNetwork()
       connectRadio()
@@ -129,6 +133,9 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   fun connectRadio(url: String = radioSimUrl) {
     radioSimUrl = url
     prefs.edit().putString("radioSimUrl", url).apply()
+    // Before the journal and node are open (a launch intent on a cold start), init connects
+    // with the URL just saved.
+    if (!ready.isCompleted) return
     transport?.close()
     transport = RadioSimTransport(
       node, url, "Android field ($deviceId)",
@@ -191,6 +198,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
 
   /** Journal first, then try to tag. A saved report is never lost to a model or network failure. */
   fun saveReport(note: String, personRelated: Boolean, photo: ByteArray?) = viewModelScope.launch {
+    ready.await()
     val trimmed = note.trim().take(280)
     val jpeg = photo?.let { withContext(Dispatchers.Default) { downscale(it) } }
     val observationId = "obs-" + ulid().takeLast(10).lowercase()

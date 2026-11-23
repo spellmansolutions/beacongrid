@@ -70,8 +70,11 @@ curl -X POST localhost:8787/api/internet -H 'content-type: application/json' -d 
 ```
 
 On-device inference in Chrome needs desktop Chrome with the Prompt API flags
-(`chrome://flags/#prompt-api`, `#prompt-api-multimodal-input`, `#gemma4-for-built-in-ai`) and a
-one-time model download, started with the "Prepare on-device model" button. Without it the same
+(`chrome://flags/#prompt-api` and `#prompt-api-multimodal-input`) and a one-time Gemini Nano
+download (about 2.7 GB), started with the "Prepare on-device model" button; it only progresses
+while the page is open. Leave `#gemma4-for-built-in-ai` at Default: it switches the Prompt API to
+a different model whose download stalled in our testing. `chrome://on-device-internals` shows
+progress. Without it the same
 code path answers from the cloud and the badge says so.
 
 ### iOS field app (Simulator on a Mac)
