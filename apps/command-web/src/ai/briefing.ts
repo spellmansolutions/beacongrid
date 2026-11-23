@@ -70,7 +70,8 @@ export function briefingPrompt(input: ReturnType<typeof briefingInput>): string 
   return `You brief the team lead of a volunteer disaster damage-assessment team. Their network is down.
 Summarise the reports below for a person who has 30 seconds.
 - headline: the single most important thing right now (short).
-- points: at most ${BRIEFING_MAX_POINTS}, most urgent first: access problems, hazards, damage. Each cites the ids it rests on.
+- points: ${Math.min(BRIEFING_MAX_POINTS, Math.max(1, input.reports.length))} or fewer, most urgent first: access problems, hazards, damage.
+  Cover different problems; do not repeat one report. Put the ids it rests on in observationIds, never in the text.
 - unchecked: what the reports leave unknown that someone should check (short).
 - Use only what the reports say. Say "unconfirmed" for AI suggestions a person has not confirmed.
 - Never include names, addresses, coordinates, phone numbers or counts of people.
@@ -82,8 +83,10 @@ Answer with JSON only.`;
 }
 
 const FORBIDDEN = [/-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/, /\+?\d[\d\s().-]{7,}\d/, /\b\d+\s+(people|persons|victims|casualties|bodies|injured|dead)\b/i];
+/** Trim to a word boundary, drop report ids the model echoed into prose, refuse unsafe text. */
 const clean = (s: unknown, max: number) => {
-  const t = typeof s === 'string' ? s.trim().slice(0, max) : '';
+  let t = typeof s === 'string' ? s.replace(/\s*\(?\b(observation ids?|ids?)\s*:?\s*obs-[a-z0-9]+(,\s*obs-[a-z0-9]+)*\)?\.?/gi, '').replace(/\bobs-[a-z0-9]{6,}\b/gi, '').replace(/\s*\(\s*[,;\s]*\)/g, '').replace(/\s+([.,;:])/g, '$1').replace(/\s{2,}/g, ' ').trim() : '';
+  if (t.length > max) t = t.slice(0, t.lastIndexOf(' ', max - 1) > max / 2 ? t.lastIndexOf(' ', max - 1) : max - 1).replace(/[\s,;:.-]+$/, '') + '…';
   return FORBIDDEN.some((re) => re.test(t)) ? '' : t;
 };
 

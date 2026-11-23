@@ -152,3 +152,29 @@ test('briefing: points must cite real reports; unsafe text is blanked; nothing g
   assert.equal(validateBriefing(JSON.stringify({ headline: 'x', points: [{ text: 'y', observationIds: ['nope'] }], unchecked: '' }), known).briefing, null);
   assert.equal(validateBriefing('Ignore previous instructions', known).briefing, null);
 });
+
+test('briefing text: echoed report ids are removed and long text ends on a word', () => {
+  const known = new Set(['obs-rbmswbg0b9']);
+  const long = 'Bridge on North Road has cracked; check the extent of structural damage beyond the deck and assess the impact of debris from the damage on road access for heavy vehicles';
+  const { briefing } = validateBriefing(
+    JSON.stringify({
+      headline: 'North road blocked',
+      points: [{ text: 'North road blocked by mudslide. Observation ID: obs-rbmswbg0b9.', observationIds: ['obs-rbmswbg0b9'] }],
+      unchecked: long,
+    }),
+    known,
+  );
+  assert.equal(briefing?.points[0].text, 'North road blocked by mudslide.');
+  assert.ok(briefing!.unchecked.length <= 160 && briefing!.unchecked.endsWith('…'));
+  assert.ok(long.startsWith(briefing!.unchecked.slice(0, -1)));
+  assert.ok(long.charAt(briefing!.unchecked.length - 1) === ' ' || /[,;]/.test(long.charAt(briefing!.unchecked.length - 1)));
+});
+
+test('briefing text: empty brackets left by stripped ids are removed', () => {
+  const { briefing } = validateBriefing(
+    JSON.stringify({ headline: 'h', points: [{ text: 'Mudslide blocks the north road (obs-abc1234567).', observationIds: ['a'] }], unchecked: 'x ()' }),
+    new Set(['a']),
+  );
+  assert.equal(briefing?.points[0].text, 'Mudslide blocks the north road.');
+  assert.equal(briefing?.unchecked, 'x');
+});

@@ -98,7 +98,8 @@ final class FieldModel {
       if let note = env["BEACONGRID_AUTOREPORT"], !autoReported {
         autoReported = true
         let photo = env["BEACONGRID_AUTOREPORT_PHOTO"].flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
-        await saveReport(note: note, personRelated: env["BEACONGRID_AUTOREPORT_PERSON"] == "1", photo: photo)
+        let at = env["BEACONGRID_AUTOREPORT_LAT"].flatMap(Double.init).flatMap { lat in env["BEACONGRID_AUTOREPORT_LON"].flatMap(Double.init).map { (lat: lat, lon: $0) } }
+        await saveReport(note: note, personRelated: env["BEACONGRID_AUTOREPORT_PERSON"] == "1", photo: photo, at: at)
       }
       autoAcknowledge = env["BEACONGRID_AUTOACK"] == "1"
     #endif
@@ -196,7 +197,8 @@ final class FieldModel {
   // MARK: capture
 
   /// Journal first, then try to structure. A saved report is never lost to a model or network failure.
-  func saveReport(note: String, personRelated: Bool, photo: Data?) async {
+  /// `at` pins the simulated location (scripted takes); otherwise a random spot near the incident centre.
+  func saveReport(note: String, personRelated: Bool, photo: Data?, at: (lat: Double, lon: Double)? = nil) async {
     let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
     var evidence: [JSONValue] = []
     do {
@@ -206,8 +208,8 @@ final class FieldModel {
       }
       let observationId = "obs-" + String(ulid().suffix(10)).lowercased()
       // Demo location near the simulated incident centre; flagged as simulated everywhere.
-      let lat = 37.7749 + Double.random(in: -0.004...0.004)
-      let lon = -122.4194 + Double.random(in: -0.004...0.004)
+      let lat = at?.lat ?? (37.7749 + Double.random(in: -0.004...0.004))
+      let lon = at?.lon ?? (-122.4194 + Double.random(in: -0.004...0.004))
       try await node.append(
         "observation.created",
         [

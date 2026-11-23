@@ -202,7 +202,8 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   // ---- capture ----------------------------------------------------------------
 
   /** Journal first, then try to tag. A saved report is never lost to a model or network failure. */
-  fun saveReport(note: String, personRelated: Boolean, photo: ByteArray?) = viewModelScope.launch {
+  /** [at] pins the simulated location (scripted takes); otherwise a random spot near the incident centre. */
+  fun saveReport(note: String, personRelated: Boolean, photo: ByteArray?, at: Pair<Double, Double>? = null) = viewModelScope.launch {
     ready.await()
     val trimmed = note.trim().take(280)
     val jpeg = photo?.let { withContext(Dispatchers.Default) { downscale(it) } }
@@ -210,8 +211,8 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     withContext(Dispatchers.IO) {
       val evidence = jpeg?.let { listOf(node.addBlob("image/jpeg", it).hash) } ?: emptyList()
       // Demo location near the simulated incident centre; flagged as simulated everywhere.
-      val lat = 37.7749 + Random.nextDouble(-0.004, 0.004)
-      val lon = -122.4194 + Random.nextDouble(-0.004, 0.004)
+      val lat = at?.first ?: (37.7749 + Random.nextDouble(-0.004, 0.004))
+      val lon = at?.second ?: (-122.4194 + Random.nextDouble(-0.004, 0.004))
       node.append(
         "observation.created",
         mapOf(

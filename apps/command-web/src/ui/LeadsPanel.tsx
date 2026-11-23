@@ -15,7 +15,10 @@ export function ObsLink({ id, snap, onSelect, tone }: { id: string; snap: Snapsh
 function ApproveTask({ lead, snap, node }: { lead: LeadView; snap: Snapshot; node: CommandNode }) {
   const authors = [...new Set(lead.supportingObservationIds.map((id) => snap.view.observations.get(id)?.authorDeviceId).filter(Boolean))] as string[];
   const peers = snap.peers.filter((p) => p.compatible).map((p) => p.deviceId);
-  const options = [...new Set([...authors.filter((a) => a !== snap.deviceId), ...peers])];
+  // Tasks travel the mesh hop by hop, so any field device this station has heard from can take one,
+  // not only those in direct radio range.
+  const known = snap.events.map((e) => e.authorDeviceId).filter((a) => !a.startsWith('seed-'));
+  const options = [...new Set([...authors, ...peers, ...known])].filter((a) => a !== snap.deviceId && !a.startsWith('seed-'));
   const [description, setDescription] = useState(lead.suggestedTask || `Verify: ${lead.summary}`);
   const [assignee, setAssignee] = useState(options[0] ?? '');
   const [error, setError] = useState('');

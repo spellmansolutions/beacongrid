@@ -173,6 +173,23 @@ signed-in user may create a demo run (`run-` plus 8 characters) and becomes its 
 nobody else can join, read or take it over. Other incidents and their join codes are seeded by an
 administrator; the codes live in gitignored `.env.local` files, never in the repository.
 
+### Recording the demo
+
+`scripts/demo-take.sh` runs the field side of every beat of the three-minute video the same way
+each take: it lines the devices up so the Android phone reaches Command only through the iPhone,
+cuts and restores Command's uplink, and files the iPhone note and the Android photo at fixed
+positions on the north road (next to the seed report about it), so the cloud correlation has a
+real cluster to find. A person drives Command web and talks; Enter advances each beat
+(`AUTO=45` runs unattended for rehearsals).
+
+```sh
+RADIOSIM_FROM_IOS=ws://<LAN address>:8787 scripts/demo-take.sh
+```
+
+Keep Command web's tab in front while filming: Chrome slows on-device inference in background tabs
+(tagging took about 10 s in front and up to a minute behind). Sourced figures for the opening are
+in [`docs/impact-sources.md`](docs/impact-sources.md).
+
 ### Topology view
 
 `http://127.0.0.1:8787/` shows who can hear whom: drag devices in and out of range, click a link to

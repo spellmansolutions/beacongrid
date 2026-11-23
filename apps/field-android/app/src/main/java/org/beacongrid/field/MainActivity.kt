@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
   /**
    * Debug-only hooks for scripted emulator runs (nobody can tap from a script):
    *   adb shell am start -n org.beacongrid.field/.MainActivity --es autoreport "note" \
-   *     [--es autoreport_photo files/x.jpg] [--ez autoreport_person true] [--ez autoack true] [--es radiosim ws://...]
+   *     [--es autoreport_photo files/x.jpg] [--es autoreport_lat 37.77 --es autoreport_lon -122.41] [--ez autoreport_person true] [--ez autoack true] [--es radiosim ws://...]
    */
   private fun scriptedRun() {
     val x = intent ?: return
@@ -98,7 +98,10 @@ class MainActivity : ComponentActivity() {
     if (x.getBooleanExtra("autoack", false)) vm.autoAcknowledge = true
     val note = x.getStringExtra("autoreport") ?: return
     val photo = x.getStringExtra("autoreport_photo")?.let { File(filesDir.parentFile, it).takeIf(File::exists)?.readBytes() }
-    window.decorView.postDelayed({ vm.saveReport(note, x.getBooleanExtra("autoreport_person", false), photo) }, 2500)
+    val lat = x.getStringExtra("autoreport_lat")?.toDoubleOrNull()
+    val lon = x.getStringExtra("autoreport_lon")?.toDoubleOrNull()
+    val at = if (lat != null && lon != null) lat to lon else null
+    window.decorView.postDelayed({ vm.saveReport(note, x.getBooleanExtra("autoreport_person", false), photo, at) }, 2500)
   }
 }
 
