@@ -2,6 +2,7 @@ import type { AiObservationOutput, InferenceRoute, ObservationView } from '@beac
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, InferenceSource, type GenerativeModel } from 'firebase/ai';
 import { firebaseApp, firebaseConfigured, type Policy } from '../firebase.ts';
 import { normalizeOutput, observationJsonSchema } from './contract.ts';
+import { BRIEFING_PROMPT_VERSION, briefingInput, briefingJsonSchema, briefingPrompt, validateBriefing, type BriefingDraft } from './briefing.ts';
 import { CORRELATION_PROMPT_VERSION, correlationInput, correlationPrompt, leadsJsonSchema, validateLeads, type LeadDraft } from './correlate.ts';
 import { chooseMode, NoRouteError, type ModelState, type Purpose } from './policy.ts';
 import { promptFor } from './prompts.ts';
@@ -192,4 +193,81 @@ export async function correlate(
   }
   const { leads, dropped } = validateLeads(result.response.text(), new Set(input.map((i) => i.id)));
   return { leads, dropped, model: name, promptVersion: CORRELATION_PROMPT_VERSION, latencyMs: Math.round(performance.now() - started) };
+}
+
+export interface BriefingResult {
+  briefing: BriefingDraft;
+  route: InferenceRoute;
+  model: string;
+  promptVersion: string;
+  latencyMs: number;
+  reportCount: number;
+  dropped: number;
+}
+
+const briefingModels = new Map<string, GenerativeModel>();
+
+/**
+ * Offline incident briefing. On-device first: this is the job a team lead needs when the
+ * network is down. With the uplink and no local model it goes to the cloud; with neither,
+ * there is no route.
+ */
+export async function brief(
+  observations: ObservationView[],
+  centre: { lat: number; lon: number },
+  ctx: RouteContext,
+): Promise<BriefingResult> {
+  if (!ctx.policy.ai_enabled) throw new NoRouteError('AI is switched off by policy');
+  const input = briefingInput(observations, centre);
+  if (!input.reports.length) throw new NoRouteError('no general reports to brief on yet');
+  const local = ctx.modelState === 'available';
+  if (!local && !(ctx.uplink && firebaseConfigured)) throw new NoRouteError('no uplink and no on-device model on this station');
+  if (!firebaseConfigured) throw new NoRouteError('Firebase is not configured');
+  const mode = local ? (ctx.uplink ? InferenceMode.PREFER_ON_DEVICE : InferenceMode.ONLY_ON_DEVICE) : InferenceMode.ONLY_IN_CLOUD;
+
+  const key = `${mode}|${ctx.policy.cloud_model}`;
+  let m = briefingModels.get(key);
+  if (!m) {
+    const ai = getAI(firebaseApp(), { backend: new GoogleAIBackend(), useLimitedUseAppCheckTokens: true });
+    m = getGenerativeModel(ai, {
+      mode,
+      inCloudParams: {
+        model: ctx.policy.cloud_model,
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseJsonSchema: briefingJsonSchema as unknown as Record<string, unknown>,
+          temperature: 0.2,
+        },
+      },
+      onDeviceParams: {
+        createOptions: { expectedInputs: [{ type: 'text', languages: ['en'] }], temperature: 0.2, topK: 3 } as never,
+        promptOptions: { responseConstraint: briefingJsonSchema },
+      },
+    });
+    briefingModels.set(key, m);
+  }
+  const started = performance.now();
+  let result;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      result = await m.generateContent(briefingPrompt(input));
+      break;
+    } catch (err) {
+      const msg = String((err as Error)?.message ?? err);
+      if (attempt >= 2 || !/\[(429|500|503)\b|high demand|unavailable/i.test(msg)) throw err;
+      await new Promise((r) => setTimeout(r, 2000 * 3 ** attempt));
+    }
+  }
+  const route: InferenceRoute = result.response.inferenceSource === InferenceSource.ON_DEVICE ? 'ON_DEVICE' : 'IN_CLOUD';
+  const { briefing, dropped } = validateBriefing(result.response.text(), new Set(input.reports.map((r) => r.id)));
+  if (!briefing) throw new Error('the model gave no briefing grounded in the reports; try again');
+  return {
+    briefing,
+    route,
+    model: route === 'ON_DEVICE' ? `${ctx.policy.ondevice_model_tier} (Chrome)` : ctx.policy.cloud_model,
+    promptVersion: BRIEFING_PROMPT_VERSION,
+    latencyMs: Math.round(performance.now() - started),
+    reportCount: input.reports.length,
+    dropped,
+  };
 }

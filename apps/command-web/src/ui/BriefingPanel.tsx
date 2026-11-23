@@ -1,0 +1,63 @@
+import type { CommandNode, Snapshot } from '../state/commandNode.ts';
+import { RouteBadge } from './format.tsx';
+import { ObsLink } from './LeadsPanel.tsx';
+
+/** Offline incident briefing for the team lead: a summary of this station's journal, every point cited. */
+export function BriefingPanel({ snap, node, onSelect }: { snap: Snapshot; node: CommandNode; onSelect: (id: string) => void }) {
+  const b = snap.briefing;
+  const st = snap.briefingStatus;
+  const local = snap.modelState === 'available';
+  const canRun = local || snap.uplink;
+  return (
+    <div>
+      <div className="actions" style={{ marginTop: 0, marginBottom: '0.75rem' }}>
+        <button className="primary" onClick={() => void node.makeBriefing()} disabled={st.kind === 'working' || !canRun}>
+          {st.kind === 'working' ? (local ? 'Briefing on this station…' : 'Briefing in the cloud…') : 'Brief me'}
+        </button>
+        <small>
+          {local
+            ? `On-device (Gemini Nano in Chrome)${snap.uplink ? '' : ': works with the uplink down'}`
+            : snap.uplink
+              ? 'No on-device model here: the cloud writes it'
+              : 'Needs an on-device model or the uplink'}
+        </small>
+      </div>
+      {st.kind === 'error' && <p className="flag">{st.message}</p>}
+      {!b && st.kind !== 'error' && (
+        <p className="muted">
+          A 30-second summary of the reports this station holds, for the team lead. Every point cites the reports it rests on.
+          Person-related reports are counted, never described.
+        </p>
+      )}
+      {b && (
+        <article className="suggestion" aria-label="Incident briefing">
+          <header>
+            <strong>Briefing</strong>
+            <RouteBadge route={b.route} model={b.model} />
+            <small>
+              {b.reportCount} reports · {(b.latencyMs / 1000).toFixed(1)} s
+            </small>
+          </header>
+          <p style={{ margin: '0 0 0.5rem', fontWeight: 600 }}>{b.briefing.headline}</p>
+          <ol style={{ margin: 0, paddingLeft: '1.25rem', display: 'grid', gap: '0.5rem' }}>
+            {b.briefing.points.map((p, i) => (
+              <li key={i}>
+                <span>{p.text}</span>
+                <div className="tags" style={{ marginTop: '0.25rem' }} aria-label="Reports this point rests on">
+                  {p.observationIds.map((id) => (
+                    <ObsLink key={id} id={id} snap={snap} onSelect={onSelect} tone="neutral" />
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ol>
+          {b.briefing.unchecked && <p className="muted" style={{ margin: '0.5rem 0 0' }}>Not yet checked: {b.briefing.unchecked}</p>}
+          <p className="muted" style={{ margin: '0.5rem 0 0' }}>
+            Shown on this station only: not saved to the journal or sent anywhere.
+            {b.dropped ? ` ${b.dropped} point${b.dropped === 1 ? '' : 's'} dropped for citing no real report.` : ''}
+          </p>
+        </article>
+      )}
+    </div>
+  );
+}

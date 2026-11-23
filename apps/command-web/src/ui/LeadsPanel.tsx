@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { CommandNode, Snapshot } from '../state/commandNode.ts';
 import { obsTitle, RouteBadge, time } from './format.tsx';
 
-function ObsLink({ id, snap, onSelect, tone }: { id: string; snap: Snapshot; onSelect: (id: string) => void; tone: 'neutral' | 'danger' }) {
+export function ObsLink({ id, snap, onSelect, tone }: { id: string; snap: Snapshot; onSelect: (id: string) => void; tone: 'neutral' | 'danger' }) {
   const o = snap.view.observations.get(id);
   return (
     <button className={`badge ${tone}`} style={{ minHeight: '2rem', border: 'none' }} onClick={() => onSelect(id)} title={o?.humanStatement}>

@@ -3,6 +3,7 @@ import type { CommandNode, Snapshot } from './state/commandNode.ts';
 import { ActivityLog } from './ui/ActivityLog.tsx';
 import { AddReport } from './ui/AddReport.tsx';
 import { Inspector } from './ui/Inspector.tsx';
+import { BriefingPanel } from './ui/BriefingPanel.tsx';
 import { LeadsPanel } from './ui/LeadsPanel.tsx';
 import { TasksPanel } from './ui/TasksPanel.tsx';
 import { MapView } from './ui/MapView.tsx';
@@ -65,7 +66,7 @@ export function App({ node }: { node: CommandNode }) {
   const snap = useSyncExternalStore(node.subscribe, node.getSnapshot);
   const [selectedId, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [tab, setTab] = useState<'obs' | 'leads' | 'tasks'>('obs');
+  const [tab, setTab] = useState<'obs' | 'leads' | 'tasks' | 'brief'>('obs');
 
   const observations = useMemo(
     () => [...snap.view.observations.values()].sort((a, b) => (a.occurredAt < b.occurredAt ? 1 : -1)),
@@ -111,6 +112,7 @@ export function App({ node }: { node: CommandNode }) {
                 ['obs', `Observations (${observations.length})`],
                 ['leads', `Leads (${snap.view.leads.size})`],
                 ['tasks', `Tasks (${snap.view.tasks.size})`],
+                ['brief', 'Briefing'],
               ] as const
             ).map(([id, text]) => (
               <button key={id} role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls={`panel-${id}`} onClick={() => setTab(id)}>
@@ -124,6 +126,7 @@ export function App({ node }: { node: CommandNode }) {
             )}
             {tab === 'leads' && <LeadsPanel snap={snap} node={node} onSelect={setSelected} />}
             {tab === 'tasks' && <TasksPanel snap={snap} />}
+            {tab === 'brief' && <BriefingPanel snap={snap} node={node} onSelect={setSelected} />}
           </div>
         </section>
         <section className="panel mapwrap" aria-label="Map">

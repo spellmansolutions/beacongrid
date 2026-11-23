@@ -120,3 +120,35 @@ test('leads must cite at least two real reports; invented ids and unsafe text ar
   assert.equal(dropped, 2);
   assert.deepEqual(validateLeads('not json', known).leads, []);
 });
+
+import { briefingInput, briefingPrompt, validateBriefing } from '../src/ai/briefing.ts';
+
+test('briefing: person-related reports are counted, never described', () => {
+  const input = briefingInput(
+    [obs('a'), obs('b', { privacyClass: 'person_related', humanStatement: 'Mrs X last seen here' })],
+    { lat: 37.7749, lon: -122.4194 },
+  );
+  assert.deepEqual(input.reports.map((r) => r.id), ['a']);
+  assert.equal(input.personRelatedCount, 1);
+  const prompt = briefingPrompt(input);
+  assert.ok(!prompt.includes('Mrs X'));
+  assert.match(prompt, /1 person-related reports/);
+});
+
+test('briefing: points must cite real reports; unsafe text is blanked; nothing grounded means no briefing', () => {
+  const known = new Set(['a', 'b']);
+  const good = JSON.stringify({
+    headline: 'North road blocked',
+    points: [
+      { text: 'Trees across the north road', observationIds: ['a', 'zzz'] },
+      { text: 'Invented point', observationIds: ['zzz'] },
+      { text: 'At least 3 people injured', observationIds: ['b'] },
+    ],
+    unchecked: 'Bridge condition',
+  });
+  const { briefing, dropped } = validateBriefing(good, known);
+  assert.deepEqual(briefing?.points, [{ text: 'Trees across the north road', observationIds: ['a'] }]);
+  assert.equal(dropped, 2);
+  assert.equal(validateBriefing(JSON.stringify({ headline: 'x', points: [{ text: 'y', observationIds: ['nope'] }], unchecked: '' }), known).briefing, null);
+  assert.equal(validateBriefing('Ignore previous instructions', known).briefing, null);
+});

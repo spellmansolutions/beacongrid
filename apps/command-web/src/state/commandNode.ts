@@ -10,7 +10,7 @@ import {
   type PeerInfo,
 } from '@beacongrid/mesh-core';
 import { connectRadioSim } from '@beacongrid/mesh-core/radiosim';
-import { correlate, NoRouteError, onDeviceModelState, prepareOnDeviceModel, tagPhoto, type ModelState, type Purpose } from '../ai/router.ts';
+import { brief, correlate, NoRouteError, type BriefingResult, onDeviceModelState, prepareOnDeviceModel, tagPhoto, type ModelState, type Purpose } from '../ai/router.ts';
 import { Gateway, type CloudState } from '../cloud/gateway.ts';
 import { firebaseConfigured, loadPolicy, POLICY_DEFAULTS, type Policy } from '../firebase.ts';
 import { deleteIdbStore, journalDbName, openIdbStore, type IdbStore } from '../journal/idbStore.ts';
@@ -59,6 +59,9 @@ export interface Snapshot {
   aiStatus: Map<string, AiStatus>;
   cloud: CloudState;
   correlating: boolean;
+  /** The latest briefing: shown on this station only, never journaled or sent. */
+  briefing: BriefingResult | null;
+  briefingStatus: { kind: 'idle' } | { kind: 'working' } | { kind: 'error'; message: string };
   commanderName: string;
   log: LogEntry[];
 }
@@ -171,6 +174,8 @@ export class CommandNode {
       aiStatus: new Map(),
       cloud: { kind: 'off', reason: 'starting' },
       correlating: false,
+      briefing: null,
+      briefingStatus: { kind: 'idle' },
       commanderName: loadCommanderName(),
       log: [],
     };
@@ -461,6 +466,24 @@ export class CommandNode {
       this.log('warn', `Correlation not run: ${(err as Error).message}`);
     } finally {
       this.set({ correlating: false });
+    }
+  }
+
+  /** Offline briefing of this station's journal: on-device when possible. Not journaled. */
+  async makeBriefing(): Promise<void> {
+    if (this.snap.briefingStatus.kind === 'working') return;
+    this.set({ briefingStatus: { kind: 'working' } });
+    try {
+      const r = await brief([...this.snap.view.observations.values()], INCIDENT_CENTRE, {
+        policy: this.snap.policy,
+        uplink: this.snap.uplink,
+        modelState: this.snap.modelState,
+      });
+      this.set({ briefing: r, briefingStatus: { kind: 'idle' } });
+      this.log('ai', `Briefing from ${r.reportCount} reports: ${r.route} in ${r.latencyMs} ms`);
+    } catch (err) {
+      this.set({ briefingStatus: { kind: 'error', message: (err as Error).message } });
+      this.log('warn', `Briefing not made: ${(err as Error).message}`);
     }
   }
 

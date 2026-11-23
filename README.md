@@ -143,6 +143,11 @@ mesh, and records `sync.cloud_accepted`, which travels back over the mesh so fie
 their reports are safe. Cutting a device's uplink in RadioSim takes its Firestore connection
 offline too.
 
+**Briefing** (Briefing tab) gives the team lead a 30-second summary of the reports this station
+holds. It runs on-device first, so it works with the uplink down; with no local model it goes to
+the cloud. Every point must cite real reports, person-related reports are only counted, and the
+briefing is shown on the station only, never journaled or sent.
+
 **Leads** come from one cloud-only AI Logic call over every general report (person-related reports
 are never sent; positions go as metres from the incident centre, not coordinates). A lead must cite
 at least two real reports; invented citations are dropped. A named commander accepts or dismisses
