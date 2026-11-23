@@ -10,6 +10,7 @@ import {
   onSnapshot,
   serverTimestamp,
   setDoc,
+  writeBatch,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -19,7 +20,8 @@ import type { IdbStore } from '../journal/idbStore.ts';
 /**
  * Command web as a cloud gateway. The local journal stays the source of truth; Firestore is
  * the shared cloud copy. Whenever the uplink is up this:
- *   - joins the incident (members/{uid}) with the commander code,
+ *   - creates the demo run in the cloud and joins it as its commander (or, for an incident an
+ *     administrator created, joins with the commander code),
  *   - uploads every journal event and photo the cloud does not have yet, whoever authored it,
  *   - imports events other gateways uploaded (re-verified like any mesh event),
  *   - fetches photos it is missing on demand,
@@ -74,16 +76,11 @@ export class Gateway {
   }
 
   start(): void {
-    const code = import.meta.env.VITE_INCIDENT_COMMANDER_CODE;
-    if (!code) {
-      this.deps.onState({ kind: 'off', reason: 'no commander code configured' });
-      return;
-    }
     this.db = getFirestore(firebaseApp());
     this.deps.onState({ kind: 'connecting' });
     onAuthStateChanged(getAuth(firebaseApp()), (u) => {
       this.user = u;
-      if (u) void this.join(code);
+      if (u) void this.join();
     });
   }
 
@@ -94,6 +91,7 @@ export class Gateway {
     if (up) {
       await enableNetwork(this.db);
       this.deps.log('info', 'Cloud gateway online');
+      if (!this.member && this.user) void this.join();
       this.kick();
     } else {
       await disableNetwork(this.db);
@@ -111,7 +109,11 @@ export class Gateway {
     void this.sync();
   }
 
-  private async join(code: string): Promise<void> {
+  private joining = false;
+
+  private async join(): Promise<void> {
+    if (this.joining || this.member) return;
+    this.joining = true;
     const { incidentId, deviceId, label } = this.deps;
     const db = this.db!;
     const uid = this.user!.uid;
@@ -119,13 +121,26 @@ export class Gateway {
       const ref = doc(db, `incidents/${incidentId}/members/${uid}`);
       const existing = await getDoc(ref).catch(() => null);
       if (!existing?.exists()) {
-        await setDoc(ref, { role: 'commander', deviceId, label, joinCode: code, joinedAt: serverTimestamp() });
-        this.deps.log('info', 'Joined the incident in the cloud as commander');
+        if (/^run-[a-z0-9]{8}$/.test(incidentId)) {
+          // A demo run: create it and become its commander in one atomic write.
+          const batch = writeBatch(db);
+          batch.set(doc(db, `incidents/${incidentId}`), { kind: 'demo-run', title: `Demo run ${incidentId}`, createdBy: uid, createdAt: serverTimestamp() });
+          batch.set(ref, { role: 'commander', deviceId, label, joinedAt: serverTimestamp() });
+          await batch.commit();
+          this.deps.log('info', `Created demo run ${incidentId} in the cloud`);
+        } else {
+          const code = import.meta.env.VITE_INCIDENT_COMMANDER_CODE;
+          if (!code) throw new Error('no commander code configured for this incident');
+          await setDoc(ref, { role: 'commander', deviceId, label, joinCode: code, joinedAt: serverTimestamp() });
+          this.deps.log('info', 'Joined the incident in the cloud as commander');
+        }
       }
       this.member = true;
       this.listen();
     } catch (err) {
       this.deps.onState({ kind: 'error', message: `could not join incident: ${(err as Error).message}` });
+    } finally {
+      this.joining = false;
     }
   }
 

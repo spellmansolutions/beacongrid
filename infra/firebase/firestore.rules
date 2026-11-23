@@ -6,7 +6,9 @@ rules_version = '2';
 // their own journals and any member acting as a gateway uploads what it holds, including events
 // authored by other devices. So the rules check *membership and shape*, never "author == caller".
 //
-//   incidents/{id}                    incident record (created by an administrator)
+//   incidents/{id}                    incident record: created by an administrator, or a demo run
+//                                     (run-xxxxxxxx) created by any signed-in user, who becomes its
+//                                     only commander. Demo runs keep judges' and takes' data apart.
 //   incidents/{id}/private/config     join codes; no client can read it, rules can
 //   incidents/{id}/members/{uid}      membership; created once by the user with a valid code
 //   incidents/{id}/events/{eventId}   immutable sealed envelopes (append-only)
@@ -33,9 +35,26 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/incidents/$(incidentId)/private/config).data;
     }
 
+    function incidentPath(incidentId) {
+      return /databases/$(database)/documents/incidents/$(incidentId);
+    }
+    // True only inside the batch that creates this demo run, for the user creating it.
+    function creatingRun(incidentId) {
+      return !exists(incidentPath(incidentId))
+        && getAfter(incidentPath(incidentId)).data.createdBy == request.auth.uid;
+    }
+
     match /incidents/{incidentId} {
       allow read: if isMember(incidentId);
-      allow write: if false;
+      allow create: if signedIn()
+        && incidentId.matches('^run-[a-z0-9]{8}$')
+        && request.resource.data.keys().hasOnly(['kind', 'title', 'createdBy', 'createdAt'])
+        && request.resource.data.kind == 'demo-run'
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 80
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
 
       match /private/{doc} {
         allow read, write: if false;
@@ -53,7 +72,8 @@ service cloud.firestore {
           && request.resource.data.label.size() <= 80
           && request.resource.data.joinedAt == request.time
           && (
-            (request.resource.data.role == 'responder' && request.resource.data.joinCode == config(incidentId).joinCode)
+            (request.resource.data.role == 'commander' && creatingRun(incidentId))
+            || (request.resource.data.role == 'responder' && request.resource.data.joinCode == config(incidentId).joinCode)
             || (request.resource.data.role == 'commander' && request.resource.data.joinCode == config(incidentId).commanderCode)
           );
         allow update, delete: if false;

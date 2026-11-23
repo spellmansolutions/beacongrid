@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { createEnvelope, type EventType } from '@beacongrid/mesh-core';
-import { doc, serverTimestamp, setDoc, getDoc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { doc, serverTimestamp, setDoc, getDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 
 const INC = 'demo-quake-001';
 let env: RulesTestEnvironment;
@@ -115,4 +115,28 @@ test('photo blobs are content-addressed, bounded and immutable', async () => {
   await assertSucceeds(setDoc(doc(db('alice'), `incidents/${INC}/blobs/${hex}`), blob));
   await assertFails(updateDoc(doc(db('alice'), `incidents/${INC}/blobs/${hex}`), { dataB64: 'BBBB' }));
   await assertFails(getDoc(doc(db('stranger'), `incidents/${INC}/blobs/${hex}`)));
+});
+
+function createRun(uid: string, runId: string, createdBy = uid) {
+  const d = db(uid);
+  const b = writeBatch(d);
+  b.set(doc(d, `incidents/${runId}`), { kind: 'demo-run', title: 'Demo run', createdBy, createdAt: serverTimestamp() });
+  b.set(doc(d, `incidents/${runId}/members/${uid}`), { role: 'commander', deviceId: `dev-${uid}`, label: uid, joinedAt: serverTimestamp() });
+  return b.commit();
+}
+
+test('anyone signed in can start a demo run they alone command; nobody can take over a run', async () => {
+  await assertFails(createRun('alice', 'not-a-run-id'), 'only run-xxxxxxxx ids');
+  await assertFails(createRun('alice', 'run-aaaaaaaa', 'bob'), 'cannot create a run in someone else\'s name');
+  await assertSucceeds(createRun('alice', 'run-aaaaaaaa'));
+  await assertSucceeds(getDoc(doc(db('alice'), 'incidents/run-aaaaaaaa')));
+  // The run exists now: joining it as commander without its creation batch fails, as does re-creating it.
+  await assertFails(setDoc(doc(db('bob'), 'incidents/run-aaaaaaaa/members/bob'), { role: 'commander', deviceId: 'x', label: 'x', joinedAt: serverTimestamp() }));
+  await assertFails(createRun('bob', 'run-aaaaaaaa'));
+  await assertFails(getDoc(doc(db('bob'), 'incidents/run-aaaaaaaa')));
+  // A commander membership alone, without creating the incident in the same batch, is refused.
+  await assertFails(setDoc(doc(db('bob'), 'incidents/run-bbbbbbbb/members/bob'), { role: 'commander', deviceId: 'x', label: 'x', joinedAt: serverTimestamp() }));
+  // The creator can upload commander-only events.
+  const t = await sealed('task.created', { taskId: 't1', description: 'Check the bridge', approvedBy: 'Sam' }, 'run-aaaaaaaa');
+  await assertSucceeds(upload('alice', t, `incidents/run-aaaaaaaa/events/${t.eventId}`));
 });

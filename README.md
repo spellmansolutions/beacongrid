@@ -120,9 +120,23 @@ adb shell am start -n org.beacongrid.field/.MainActivity --es autoreport "'note 
 Emulators have no Gemini Nano: the app reports "no on-device model", tags in the cloud when it has
 an uplink, and hands photos to the mesh when it does not.
 
+### Demo runs
+
+Every take, and every judge on the hosted site, works in its own **demo run**: a fresh incident
+(`run-xxxxxxxx`) with its own journals and its own cloud copy. Command web starts one on first
+load and again on **New demo run**. A run opens with three earlier human reports from two field
+teams (authors `seed-team-a` and `seed-team-b`, photos from `fixtures/photos`). The seed carries
+no AI output: the photos are tagged live, by whatever route is available, like any other report.
+
+When RadioSim is running, Command announces the run to it (`POST /api/incident`). RadioSim puts
+every device back in its starting layout (positions, uplinks, no cut links) and tells every
+device the run id; the Android, iOS and field-sim clients switch to that incident's journal.
+Earlier runs stay on each device and in Firestore: the journal is append-only, so nothing is deleted.
+
 ### Cloud gateway, leads and tasks
 
-Command web joins the incident in Firestore with the commander code (`VITE_INCIDENT_COMMANDER_CODE`)
+Command web creates the run in Firestore and joins it as its commander in the same write (for an
+incident an administrator created, it joins with the commander code, `VITE_INCIDENT_COMMANDER_CODE`)
 and acts as a gateway: it uploads every journal event and photo it holds, imports what other
 gateways uploaded (re-verifying every content hash), fetches photos it never received over the
 mesh, and records `sync.cloud_accepted`, which travels back over the mesh so field devices learn
@@ -149,9 +163,10 @@ npx firebase-tools deploy --only firestore:rules,firestore:indexes,remoteconfig
 
 Rules in `infra/firebase/firestore.rules`: membership by join code (responder or commander, no role
 changes), append-only events and content-addressed photos, envelopes checked for shape and filed
-under their own id and incident, and only commanders may approve tasks or decide on leads. The
-incident document and its join codes are seeded once by an administrator; the codes live in
-gitignored `.env.local` files, never in the repository.
+under their own id and incident, and only commanders may approve tasks or decide on leads. Any
+signed-in user may create a demo run (`run-` plus 8 characters) and becomes its only commander;
+nobody else can join, read or take it over. Other incidents and their join codes are seeded by an
+administrator; the codes live in gitignored `.env.local` files, never in the repository.
 
 ### Topology view
 

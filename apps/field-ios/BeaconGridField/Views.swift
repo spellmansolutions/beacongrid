@@ -311,6 +311,7 @@ struct StatusView: View {
     Form {
       Section("This device") {
         LabeledContent("Device", value: model.deviceId)
+        LabeledContent("Incident", value: model.incidentId)
         LabeledContent("On-device model", value: model.modelAvailability.text)
         LabeledContent("Uplink", value: model.uplink ? "online" : "offline")
       }

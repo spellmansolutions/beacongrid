@@ -50,6 +50,7 @@ data class LogLine(val at: Instant, val text: String)
 
 data class UiState(
   val deviceId: String = "",
+  val incidentId: String = "",
   val radio: RadioSimTransport.Status = RadioSimTransport.Status.CLOSED,
   val peers: List<PeerInfo> = emptyList(),
   val simUplink: Boolean = false,
@@ -75,14 +76,17 @@ data class UiState(
  */
 class FieldViewModel(app: Application) : AndroidViewModel(app) {
   companion object {
-    const val INCIDENT = "demo-quake-001"
+    /** Used until RadioSim announces the demo run Command started. */
+    const val DEFAULT_INCIDENT = "demo-quake-001"
   }
 
   private val prefs = app.getSharedPreferences("beacongrid", Context.MODE_PRIVATE)
   val deviceId: String = prefs.getString("deviceId", null) ?: ("android-" + UUID.randomUUID().toString().take(4)).also {
     prefs.edit().putString("deviceId", it).apply()
   }
-  private val journalDir = File(app.filesDir, "journal/$INCIDENT")
+  private var incidentId: String = prefs.getString("incidentId", null) ?: DEFAULT_INCIDENT
+  /** One journal per incident: a new demo run starts empty, earlier runs stay on the phone. */
+  private val journalDir: File get() = File(getApplication<Application>().filesDir, "journal/$incidentId")
   private lateinit var store: FileStore
   private lateinit var node: MeshNode
   private var transport: RadioSimTransport? = null
@@ -91,7 +95,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   var radioSimUrl: String = prefs.getString("radioSimUrl", null) ?: BuildConfig.RADIOSIM_URL
     private set
 
-  private val _state = MutableStateFlow(UiState(deviceId = deviceId))
+  private val _state = MutableStateFlow(UiState(deviceId = deviceId, incidentId = incidentId))
   val state: StateFlow<UiState> = _state.asStateFlow()
 
   /** Scripted runs (debug only): acknowledge tasks for this device as they arrive. */
@@ -126,7 +130,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   private fun capsFor(m: FieldAI.ModelState) = if (m == FieldAI.ModelState.AVAILABLE) "image+text" else "none"
 
   private fun makeNode(model: FieldAI.ModelState) {
-    node = MeshNode(deviceId, INCIDENT, "responder", capsFor(model), store)
+    node = MeshNode(deviceId, incidentId, "responder", capsFor(model), store)
     node.on { e -> viewModelScope.launch { handle(e) } }
   }
 
@@ -144,7 +148,8 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(radio = s, peers = if (s == RadioSimTransport.Status.OPEN) it.peers else emptyList()) }
         if (s != before && s != RadioSimTransport.Status.CONNECTING) say(if (s == RadioSimTransport.Status.OPEN) "Mesh radio on (RadioSim)" else "Mesh radio off")
       },
-      onEnv = { on ->
+      onEnv = { on, run ->
+        if (run != null && run != incidentId) viewModelScope.launch { switchIncident(run) }
         if (on != _state.value.simUplink) say(if (on) "Uplink restored (RadioSim)" else "Uplink cut (RadioSim)")
         _state.update { it.copy(simUplink = on) }
         if (on) viewModelScope.launch { retryUntagged() }
@@ -301,6 +306,20 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     } finally {
       _state.update { it.copy(downloadProgress = null, model = FieldAI.modelState()) }
     }
+  }
+
+  /** Command started a new demo run (announced by RadioSim): move to that incident's journal. */
+  private suspend fun switchIncident(run: String) {
+    if (run == incidentId || !Regex("^[a-z0-9-]{3,40}$").matches(run)) return
+    transport?.close()
+    incidentId = run
+    prefs.edit().putString("incidentId", run).apply()
+    withContext(Dispatchers.IO) { store = FileStore(journalDir) }
+    _state.update { it.copy(incidentId = run, ai = emptyMap()) }
+    makeNode(_state.value.model)
+    refresh()
+    connectRadio()
+    say("Joined demo run $run")
   }
 
   fun reset() = viewModelScope.launch {

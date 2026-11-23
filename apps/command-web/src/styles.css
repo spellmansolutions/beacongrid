@@ -201,3 +201,5 @@ fieldset label { display: inline-flex; gap: 0.35rem; align-items: center; font-w
 dialog { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); max-width: min(32rem, calc(100vw - 2rem)); width: 100%; }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.confirm { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; font-size: 0.9375rem; }
+.confirm > span { max-width: 28rem; }

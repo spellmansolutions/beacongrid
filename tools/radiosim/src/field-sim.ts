@@ -22,7 +22,8 @@ const { values: args } = parseArgs({
     note: { type: 'string', default: '' },
     id: { type: 'string', default: `field-sim-${Math.random().toString(36).slice(2, 5)}` },
     url: { type: 'string', default: 'ws://127.0.0.1:8787' },
-    incident: { type: 'string', default: 'demo-quake-001' },
+    // Default: the demo run RadioSim is on (set by Command), else the original demo incident.
+    incident: { type: 'string', default: '' },
     wait: { type: 'string', default: '180' },
     confirm: { type: 'boolean', default: false },
     stay: { type: 'string', default: '0' },
@@ -36,7 +37,14 @@ if (!args.photo) {
 }
 
 const log = (msg: string) => console.log(`${new Date().toISOString().slice(11, 19)} [${args.id}] ${msg}`);
-const node = new MeshNode({ deviceId: args.id!, incidentId: args.incident!, role: 'responder', caps: 'none', store: new MemoryStore() });
+const incidentId =
+  args.incident ||
+  ((await fetch(`${args.url!.replace(/^ws/, 'http').replace(/\/$/, '')}/api/state`)
+    .then((r) => r.json())
+    .then((s: { incidentId?: string | null }) => s.incidentId)
+    .catch(() => null)) ?? 'demo-quake-001');
+log(`incident ${incidentId}`);
+const node = new MeshNode({ deviceId: args.id!, incidentId, role: 'responder', caps: 'none', store: new MemoryStore() });
 const observationId = `obs-${ulid(Date.now()).slice(-10).toLowerCase()}`;
 
 node.on('peers', (peers) => log(`peers in range: ${peers.map((p) => `${p.deviceId}(${p.caps})`).join(', ') || 'none'}`));

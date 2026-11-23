@@ -23,12 +23,14 @@ export type SimOut =
   | { type: 'peer_up'; peerId: string }
   | { type: 'peer_down'; peerId: string }
   | { type: 'frame'; from: string; data: unknown }
-  | { type: 'env'; internet: boolean };
+  | { type: 'env'; internet: boolean; incidentId: string | null };
 
 export type LinkMode = 'auto' | 'up' | 'down';
 
 export interface SimSnapshot {
   rangeM: number;
+  /** The demo run every device should be working in (set by Command when it starts a run). */
+  incidentId: string | null;
   nodes: SimNodeInfo[];
   links: [string, string][];
   overrides: { a: string; b: string; mode: 'up' | 'down' }[];
@@ -37,6 +39,8 @@ export interface SimSnapshot {
 
 interface Entry {
   info: SimNodeInfo;
+  /** Uplink state the device asked for when it joined; a new run restores it. */
+  initialInternet: boolean;
   send: (out: SimOut) => void;
 }
 
@@ -45,6 +49,7 @@ const key = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 export class RadioSim {
   private remembered = new Map<string, { x: number; y: number; internet: boolean }>();
   rangeM: number;
+  incidentId: string | null = null;
   readonly stats = { relayed: 0, dropped: 0, bytes: 0 };
   private nodes = new Map<string, Entry>();
   private overrides = new Map<string, 'up' | 'down'>();
@@ -65,24 +70,49 @@ export class RadioSim {
     if (this.nodes.has(info.id)) this.leave(info.id);
     // A device that reconnects (new caps, app restart) keeps its place and uplink state.
     const prev = this.remembered.get(info.id);
-    const n = this.nodes.size;
-    const angle = (n * 2 * Math.PI) / 6;
-    // Spread new devices on a circle small enough (0.45 × range) that every pair stays in range.
-    const r = this.rangeM * 0.45;
+    const spot = this.spot(this.nodes.size);
     this.nodes.set(info.id, {
       send,
+      initialInternet: info.internet ?? false,
       info: {
         id: info.id,
         label: info.label ?? info.id,
         platform: info.platform ?? 'unknown',
         role: info.role ?? 'responder',
         caps: info.caps ?? 'none',
-        x: info.x ?? prev?.x ?? Math.round(Math.cos(angle) * r),
-        y: info.y ?? prev?.y ?? Math.round(Math.sin(angle) * r),
+        x: info.x ?? prev?.x ?? spot.x,
+        y: info.y ?? prev?.y ?? spot.y,
         internet: prev?.internet ?? info.internet ?? false,
       },
     });
-    send({ type: 'env', internet: this.nodes.get(info.id)!.info.internet });
+    this.sendEnv(this.nodes.get(info.id)!);
+    this.recompute();
+  }
+
+  /** Spread devices on a circle small enough (0.45 × range) that every pair stays in range. */
+  private spot(n: number): { x: number; y: number } {
+    const angle = (n * 2 * Math.PI) / 6;
+    const r = this.rangeM * 0.45;
+    return { x: Math.round(Math.cos(angle) * r), y: Math.round(Math.sin(angle) * r) };
+  }
+
+  private sendEnv(n: Entry): void {
+    n.send({ type: 'env', internet: n.info.internet, incidentId: this.incidentId });
+  }
+
+  /**
+   * Start a new demo run: every device is told to switch to a fresh incident journal, and the
+   * world goes back to its starting layout (positions, uplinks, no forced links), so takes repeat.
+   */
+  setIncident(incidentId: string): void {
+    this.incidentId = incidentId;
+    this.overrides.clear();
+    this.remembered.clear();
+    let i = 0;
+    for (const n of this.nodes.values()) {
+      Object.assign(n.info, this.spot(i++), { internet: n.initialInternet });
+      this.sendEnv(n);
+    }
     this.recompute();
   }
 
@@ -117,7 +147,7 @@ export class RadioSim {
     const n = this.nodes.get(id);
     if (!n) return;
     n.info.internet = on;
-    n.send({ type: 'env', internet: on });
+    this.sendEnv(n);
     this.changed();
   }
 
@@ -141,6 +171,7 @@ export class RadioSim {
   snapshot(): SimSnapshot {
     return {
       rangeM: this.rangeM,
+      incidentId: this.incidentId,
       nodes: [...this.nodes.values()].map((n) => ({ ...n.info })),
       links: [...this.links].map((k) => k.split('|') as [string, string]),
       overrides: [...this.overrides].map(([k, mode]) => {

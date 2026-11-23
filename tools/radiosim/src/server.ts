@@ -18,6 +18,7 @@ import type { LinkMode, SimOut } from './sim.ts';
  *   GET  /api/state                                               current snapshot
  *   POST /api/move      {id,x,y}        POST /api/range    {rangeM}
  *   POST /api/link      {a,b,mode}      POST /api/internet {id,on}
+ *   POST /api/incident  {incidentId}    new demo run: devices switch journals, layout resets
  *
  * This is a development and demo tool with no authentication. It binds to 127.0.0.1 unless
  * HOST is set. HOST takes a comma-separated list: add one private address (a VPN or mesh
@@ -83,6 +84,10 @@ export async function startRadioSim(opts: { port?: number; host?: string; rangeM
             break;
           case '/api/internet':
             sim.setInternet(String(b.id), Boolean(b.on));
+            break;
+          case '/api/incident':
+            if (!/^[a-z0-9-]{3,40}$/.test(String(b.incidentId))) return json(res, 400, { error: 'bad incidentId' });
+            sim.setIncident(String(b.incidentId));
             break;
           default:
             return json(res, 404, { error: 'unknown endpoint' });

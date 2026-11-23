@@ -47,6 +47,20 @@ function CloudPill({ snap }: { snap: Snapshot }) {
   );
 }
 
+function NewRunButton({ node }: { node: CommandNode }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) return <button onClick={() => setAsking(true)}>New demo run</button>;
+  return (
+    <span className="confirm" role="group" aria-label="Start a new demo run">
+      <span>Fresh incident with the starting reports; every simulated device switches to it.</span>
+      <button className="primary" onClick={() => void node.newRun()}>
+        Start new run
+      </button>
+      <button onClick={() => setAsking(false)}>Cancel</button>
+    </span>
+  );
+}
+
 export function App({ node }: { node: CommandNode }) {
   const snap = useSyncExternalStore(node.subscribe, node.getSnapshot);
   const [selectedId, setSelected] = useState<string | null>(null);
@@ -67,7 +81,7 @@ export function App({ node }: { node: CommandNode }) {
           <span className="dot" aria-hidden="true" />
           <h1>BeaconGrid Command</h1>
           <span className="muted">
-            {snap.label} · incident {snap.incidentId}
+            {snap.label} · demo run {snap.incidentId}
           </span>
         </div>
         <div className="pills" role="status" aria-label="Connectivity and model status">
@@ -82,13 +96,7 @@ export function App({ node }: { node: CommandNode }) {
           </span>
           <CloudPill snap={snap} />
           <ModelPill snap={snap} node={node} />
-          <button
-            onClick={() => {
-              if (confirm('Delete this station’s local journal and start the demo incident again?')) void node.reset();
-            }}
-          >
-            Reset demo
-          </button>
+          <NewRunButton node={node} />
         </div>
       </header>
       <div className="safety">

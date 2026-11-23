@@ -77,6 +77,7 @@
       <input id="range" type="range" min="20" max="400" step="10" />
     </label>
     <dl class="stats">
+      <dt>Demo run</dt><dd id="run">none</dd>
       <dt>Frames relayed</dt><dd id="relayed">0</dd>
       <dt>Frames dropped</dt><dd id="dropped">0</dd>
       <dt>Bytes carried</dt><dd id="bytes">0</dd>
@@ -172,6 +173,7 @@
     renderList();
     rangeEl.value = String(snap.rangeM);
     document.getElementById('rangeVal').textContent = `${snap.rangeM} m`;
+    document.getElementById('run').textContent = snap.incidentId ?? 'none';
     document.getElementById('relayed').textContent = snap.stats.relayed.toLocaleString();
     document.getElementById('dropped').textContent = snap.stats.dropped.toLocaleString();
     document.getElementById('bytes').textContent = (snap.stats.bytes / 1024).toFixed(0) + ' KB';

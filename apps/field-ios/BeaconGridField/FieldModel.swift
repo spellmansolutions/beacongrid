@@ -8,7 +8,8 @@ import Observation
 @MainActor
 @Observable
 final class FieldModel {
-  static let incidentId = "demo-quake-001"
+  /// Used until RadioSim announces the demo run Command started.
+  static let defaultIncidentId = "demo-quake-001"
 
   struct LogLine: Identifiable {
     let id = UUID()
@@ -24,6 +25,7 @@ final class FieldModel {
 
   let deviceId: String
   let label: String
+  private(set) var incidentId: String
   private(set) var radio: RadioSimTransport.Status = .closed
   private(set) var peers: [PeerInfo] = []
   private(set) var simUplink = false
@@ -59,17 +61,19 @@ final class FieldModel {
       defaults.set(deviceId, forKey: "deviceId")
     }
     label = "iPhone field (\(deviceId))"
+    incidentId = defaults.string(forKey: "incidentId") ?? Self.defaultIncidentId
     radioSimURL =
       ProcessInfo.processInfo.environment["BEACONGRID_RADIOSIM_URL"] ?? defaults.string(forKey: "radioSimURL") ?? "ws://127.0.0.1:8787"
   }
 
-  static var journalDirectory: URL {
+  /// One journal per incident: a new demo run starts empty, earlier runs stay on the phone.
+  var journalDirectory: URL {
     URL.applicationSupportDirectory.appending(path: "journal/\(incidentId)")
   }
 
   func start() async {
     do {
-      store = try FileStore(directory: Self.journalDirectory)
+      store = try FileStore(directory: journalDirectory)
     } catch {
       say("Journal could not be opened: \(error.localizedDescription)")
       return
@@ -114,7 +118,7 @@ final class FieldModel {
 
   private func makeNode() {
     node = MeshNode(
-      deviceId: deviceId, incidentId: Self.incidentId, role: .responder,
+      deviceId: deviceId, incidentId: incidentId, role: .responder,
       caps: modelAvailability.isAvailable ? .text : .none, store: store)
     Task {
       await node.on { [weak self] e in
@@ -129,7 +133,7 @@ final class FieldModel {
     let t = RadioSimTransport(
       node: node, url: url, label: label, platform: "ios", startOnline: false,
       onStatus: { [weak self] s in Task { @MainActor in self?.radioStatus(s) } },
-      onEnv: { [weak self] on in Task { @MainActor in self?.env(on) } })
+      onEnv: { [weak self] on, run in Task { @MainActor in self?.env(on, run: run) } })
     transport = t
     t.start()
   }
@@ -140,7 +144,8 @@ final class FieldModel {
     if s != .open { peers = [] }
   }
 
-  private func env(_ on: Bool) {
+  private func env(_ on: Bool, run: String?) {
+    if let run, run != incidentId { Task { await switchIncident(run) } }
     if on != simUplink { say(on ? "Uplink restored (RadioSim)" : "Uplink cut (RadioSim)") }
     simUplink = on
     if on { Task { await retryUntagged() } }
@@ -283,9 +288,28 @@ final class FieldModel {
     await refresh()
   }
 
+  /// Command started a new demo run (announced by RadioSim): move to that incident's journal.
+  private func switchIncident(_ run: String) async {
+    guard run != incidentId, run.range(of: "^[a-z0-9-]{3,40}$", options: .regularExpression) != nil else { return }
+    transport?.close()
+    incidentId = run
+    UserDefaults.standard.set(run, forKey: "incidentId")
+    do {
+      store = try FileStore(directory: journalDirectory)
+    } catch {
+      say("Journal could not be opened: \(error.localizedDescription)")
+      return
+    }
+    aiState = [:]
+    makeNode()
+    await refresh()
+    connectRadio()
+    say("Joined demo run \(run)")
+  }
+
   func reset() async {
     transport?.close()
-    try? FileStore.wipe(directory: Self.journalDirectory)
+    try? FileStore.wipe(directory: journalDirectory)
     aiState = [:]
     await start()
   }

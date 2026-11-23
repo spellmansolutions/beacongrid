@@ -11,6 +11,7 @@ public final class RadioSimTransport: @unchecked Sendable {
     var from: String?
     var data: WireMessage?
     var internet: Bool?
+    var incidentId: String?
   }
 
   private struct Outgoing: Encodable {
@@ -25,7 +26,8 @@ public final class RadioSimTransport: @unchecked Sendable {
   private let platform: String
   private let startOnline: Bool
   private let onStatus: @Sendable (Status) -> Void
-  private let onEnv: @Sendable (Bool) -> Void
+  /// Simulated uplink on/off, and the demo run every device should be in (nil before one).
+  private let onEnv: @Sendable (Bool, String?) -> Void
   private let lock = NSLock()
   private var task: URLSessionWebSocketTask?
   private var closed = false
@@ -39,7 +41,7 @@ public final class RadioSimTransport: @unchecked Sendable {
     platform: String = "ios",
     startOnline: Bool = false,
     onStatus: @escaping @Sendable (Status) -> Void = { _ in },
-    onEnv: @escaping @Sendable (Bool) -> Void = { _ in }
+    onEnv: @escaping @Sendable (Bool, String?) -> Void = { _, _ in }
   ) {
     self.node = node
     self.url = url
@@ -119,7 +121,7 @@ public final class RadioSimTransport: @unchecked Sendable {
       case "frame":
         if let from = m.from, let msg = m.data { await node.receive(from: from, msg) }
       case "env":
-        onEnv(m.internet ?? false)
+        onEnv(m.internet ?? false, m.incidentId)
       default: break
       }
     }

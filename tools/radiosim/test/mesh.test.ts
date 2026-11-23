@@ -229,3 +229,25 @@ async function waitFor(cond: () => Promise<boolean>, timeoutMs = 3000): Promise<
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+
+test('a new demo run tells every device the run id and restores the starting layout', () => {
+  const sim = new RadioSim({ rangeM: 100 });
+  const got: Record<string, unknown[]> = { a: [], b: [] };
+  sim.join({ id: 'a', internet: true }, (o) => got.a.push(o));
+  sim.join({ id: 'b' }, (o) => got.b.push(o));
+  sim.move('b', 500, 0);
+  sim.setInternet('a', false);
+  sim.setLink('a', 'b', 'down');
+  assert.equal(sim.linked('a', 'b'), false);
+
+  sim.setIncident('run-abc12345');
+  const snap = sim.snapshot();
+  assert.equal(snap.incidentId, 'run-abc12345');
+  assert.equal(sim.linked('a', 'b'), true, 'back in range, override cleared');
+  assert.equal(snap.nodes.find((n) => n.id === 'a')!.internet, true, 'uplink restored to its join state');
+  assert.ok(got.b.some((o) => JSON.stringify(o) === JSON.stringify({ type: 'env', internet: false, incidentId: 'run-abc12345' })));
+  // A device joining later learns the run on join.
+  const late: unknown[] = [];
+  sim.join({ id: 'c' }, (o) => late.push(o));
+  assert.deepEqual(late[0], { type: 'env', internet: false, incidentId: 'run-abc12345' });
+});

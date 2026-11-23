@@ -14,6 +14,7 @@ import { correlate, NoRouteError, onDeviceModelState, prepareOnDeviceModel, tagP
 import { Gateway, type CloudState } from '../cloud/gateway.ts';
 import { firebaseConfigured, loadPolicy, POLICY_DEFAULTS, type Policy } from '../firebase.ts';
 import { deleteIdbStore, journalDbName, openIdbStore, type IdbStore } from '../journal/idbStore.ts';
+import { newRunId, seedRun } from './seed.ts';
 
 /**
  * Command web as a RescueMesh node. Owns the journal, the mesh connection, the read model
@@ -23,7 +24,6 @@ import { deleteIdbStore, journalDbName, openIdbStore, type IdbStore } from '../j
  * Exposed to React through subscribe/getSnapshot (useSyncExternalStore).
  */
 
-export const DEMO_INCIDENT = 'demo-quake-001';
 /** Demo incident centre (simulated). */
 export const INCIDENT_CENTRE = { lat: 37.7749, lon: -122.4194 };
 
@@ -64,6 +64,56 @@ export interface Snapshot {
 }
 
 const RADIOSIM_URL = import.meta.env.VITE_RADIOSIM_URL || 'ws://127.0.0.1:8787';
+const RADIOSIM_HTTP = RADIOSIM_URL.replace(/^ws/, 'http').replace(/\/$/, '');
+const RUN_KEY = 'beacongrid.run';
+const SEEDED_KEY = 'beacongrid.seeded';
+
+/** The demo run this station works in. Each run is its own incident: own journal, own cloud copy. */
+function activeRun(): string {
+  try {
+    const saved = localStorage.getItem(RUN_KEY);
+    if (saved) return saved;
+  } catch {
+    /* storage unavailable: a fresh run each load */
+  }
+  const id = newRunId();
+  try {
+    localStorage.setItem(RUN_KEY, id);
+  } catch {
+    /* ignore */
+  }
+  return id;
+}
+
+function storageGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Tell RadioSim (when there is one) which run every device should be in. Resets its layout. */
+async function announceRun(incidentId: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${RADIOSIM_HTTP}/api/incident`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ incidentId }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 /** Give the author's own device a moment to publish its suggestion before we step in. */
 const PEER_GRACE_MS = 1200;
 /** Extra wait per better-placed tagging station in range. */
@@ -104,7 +154,7 @@ export class CommandNode {
     this.snap = {
       deviceId,
       label,
-      incidentId: DEMO_INCIDENT,
+      incidentId: activeRun(),
       radio: 'off',
       peers: [],
       simUplink: true,
@@ -148,10 +198,15 @@ export class CommandNode {
   // ---- lifecycle -----------------------------------------------------------
 
   async start(): Promise<void> {
-    this.store = await openIdbStore(journalDbName(DEMO_INCIDENT, this.snap.deviceId));
+    this.store = await openIdbStore(journalDbName(this.snap.incidentId, this.snap.deviceId));
     const modelState = await onDeviceModelState();
     this.set({ modelState });
     this.node = this.createNode(modelState);
+    if (storageGet(SEEDED_KEY) !== this.snap.incidentId) {
+      const n = await seedRun(this.node, INCIDENT_CENTRE).catch(() => 0);
+      storageSet(SEEDED_KEY, this.snap.incidentId);
+      if (n) this.log('info', `Demo run ${this.snap.incidentId} started with ${n} earlier reports from two field teams`);
+    }
     await this.refresh();
 
     window.addEventListener('online', this.onConnectivity);
@@ -161,7 +216,7 @@ export class CommandNode {
     this.connectRadio();
     if (firebaseConfigured) {
       this.gateway = new Gateway({
-        incidentId: DEMO_INCIDENT,
+        incidentId: this.snap.incidentId,
         deviceId: this.snap.deviceId,
         label: this.snap.label,
         node: () => this.node,
@@ -190,7 +245,7 @@ export class CommandNode {
   private createNode(state: ModelState): MeshNode {
     const node = new MeshNode({
       deviceId: this.snap.deviceId,
-      incidentId: DEMO_INCIDENT,
+      incidentId: this.snap.incidentId,
       role: 'commander',
       caps: this.capsFor(state),
       store: this.store,
@@ -227,7 +282,11 @@ export class CommandNode {
         this.set({ radio });
         if (radio === 'closed') this.set({ peers: [] });
       },
-      onEnv: ({ internet }) => {
+      onEnv: ({ internet, incidentId }) => {
+        // Command owns the run: if RadioSim is on another one, move the room onto ours.
+        if (incidentId !== this.snap.incidentId) {
+          void announceRun(this.snap.incidentId).then((ok) => ok && this.log('info', `RadioSim moved to demo run ${this.snap.incidentId}`));
+        }
         if (internet !== this.snap.simUplink) this.log('info', `RadioSim uplink ${internet ? 'restored' : 'cut'} for this device`);
         this.set({ simUplink: internet });
         this.updateUplink();
@@ -278,10 +337,19 @@ export class CommandNode {
     }
   }
 
-  async reset(): Promise<void> {
+  /**
+   * Start a new demo run: a fresh incident with the seed reports, a fresh cloud copy, and every
+   * RadioSim device switched to it with the starting layout. Nothing is deleted from the old
+   * run's cloud copy (the journal is append-only); this station's local copy of it is dropped.
+   */
+  async newRun(): Promise<void> {
+    const old = this.snap.incidentId;
+    const next = newRunId();
     this.radio?.close();
     this.store.close();
-    await deleteIdbStore(journalDbName(DEMO_INCIDENT, this.snap.deviceId));
+    storageSet(RUN_KEY, next);
+    await announceRun(next);
+    await deleteIdbStore(journalDbName(old, this.snap.deviceId));
     location.reload();
   }
 
