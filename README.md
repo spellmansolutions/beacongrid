@@ -20,10 +20,11 @@ Work in progress. This section lists what exists in the repository today.
 | `packages/event-schema` — envelope schema, AI output schema, taxonomy, canonical hash vectors | Working, tested |
 | `packages/mesh-core` — RescueMesh journal, store-and-forward sync, projections | Working, tested |
 | `tools/radiosim` — simulated local radio (WebSocket server + in-process model) | Working, tested; topology view not built yet |
-| `apps/command-web` — Command web with Chrome on-device inference | Not started |
-| `apps/field-ios` — iOS field app with Apple Foundation Models | Not started |
-| `apps/field-android` — Android field app | Not started |
-| Firebase project (Auth, Firestore, App Check, Remote Config, AI Logic) | Not created yet |
+| `apps/command-web` — Command web: mesh node, IndexedDB journal, map, queue, evidence inspector, AI Logic hybrid inference with route badges, cloud second opinion with disagreement flag | Working against RadioSim; cloud route verified; Chrome on-device route coded, waiting on the model download |
+| `tools/radiosim/src/field-sim.ts` — simulated field device with no model | Working |
+| `fixtures/` — public-domain FEMA photos ([attribution](fixtures/ATTRIBUTION.md)) | 4 photos |
+| Firebase project `beacongrid-hybrid` (AI Logic with Gemini Developer API, App Check enforced, anonymous Auth, Firestore, Remote Config) | Created; rules and Remote Config template not deployed yet |
+| `apps/field-ios`, `apps/field-android` | Not started |
 
 ## Run what exists
 
@@ -36,6 +37,34 @@ scripts/dev-server.sh start   # RadioSim on http://127.0.0.1:8787 (needs tmux an
 scripts/dev-server.sh status
 scripts/dev-server.sh stop
 ```
+
+### Command web
+
+```sh
+cp apps/command-web/.env.example apps/command-web/.env.local   # fill in the web app config
+scripts/dev-server.sh start        # RadioSim
+scripts/dev-server.sh web-start    # Command web on http://127.0.0.1:5173 (Chrome)
+```
+
+AI Logic enforces App Check. On localhost, set `VITE_APPCHECK_DEBUG_TOKEN` in `.env.local` to a
+debug token registered for the web app (Firebase console → App Check → Manage debug tokens).
+Without it, AI requests are rejected. Never put a debug token in a hosted build.
+
+Try "inference follows the mesh" without any phone: a simulated field device with no model sends
+a photo over RadioSim; Command web tags it (on-device in Chrome when the model is ready, otherwise
+cloud) and the suggestion travels back to the device, which confirms it.
+
+```sh
+node tools/radiosim/src/field-sim.ts --photo fixtures/photos/street-flooded.jpg \
+  --note "Water across the whole street" --confirm
+# Cut Command web's simulated uplink, then restore it:
+curl -X POST localhost:8787/api/internet -H 'content-type: application/json' -d '{"id":"<web device id>","on":false}'
+```
+
+On-device inference in Chrome needs desktop Chrome with the Prompt API flags
+(`chrome://flags/#prompt-api`, `#prompt-api-multimodal-input`, `#gemma4-for-built-in-ai`) and a
+one-time model download, started with the "Prepare on-device model" button. Without it the same
+code path answers from the cloud and the badge says so.
 
 ## RescueMesh in one paragraph
 

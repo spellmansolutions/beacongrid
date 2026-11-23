@@ -8,11 +8,12 @@
     "node": ">=22.18"
   },
   "workspaces": [
+    "apps/command-web",
     "packages/*",
     "tools/*"
   ],
   "scripts": {
-    "test": "node --test \"packages/*/test/*.test.ts\" \"tools/*/test/*.test.ts\"",
+    "test": "node --test \"packages/*/test/*.test.ts\" \"tools/*/test/*.test.ts\" \"apps/command-web/test/*.test.ts\"",
     "radiosim": "node tools/radiosim/src/server.ts"
   }
 }

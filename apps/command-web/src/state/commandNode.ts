@@ -1,0 +1,403 @@
+import {
+  MeshNode,
+  projectIncident,
+  ulid,
+  type BlobMeta,
+  type EventEnvelope,
+  type IncidentView,
+  type ModelCaps,
+  type ObservationView,
+  type PeerInfo,
+} from '@beacongrid/mesh-core';
+import { connectRadioSim } from '@beacongrid/mesh-core/radiosim';
+import { NoRouteError, onDeviceModelState, prepareOnDeviceModel, tagPhoto, type ModelState, type Purpose } from '../ai/router.ts';
+import { loadPolicy, POLICY_DEFAULTS, type Policy } from '../firebase.ts';
+import { deleteIdbStore, journalDbName, openIdbStore, type IdbStore } from '../journal/idbStore.ts';
+
+/**
+ * Command web as a RescueMesh node. Owns the journal, the mesh connection, the read model
+ * and the auto-tagger that makes inference follow the mesh: when a photo from a device with
+ * no model reaches this node, Chrome tags it on-device and the suggestion syncs back.
+ *
+ * Exposed to React through subscribe/getSnapshot (useSyncExternalStore).
+ */
+
+export const DEMO_INCIDENT = 'demo-quake-001';
+/** Demo incident centre (simulated). */
+export const INCIDENT_CENTRE = { lat: 37.7749, lon: -122.4194 };
+
+export type AiStatus =
+  | { kind: 'working'; purpose: Purpose }
+  | { kind: 'waiting'; reason: string }
+  | { kind: 'error'; message: string };
+
+export interface LogEntry {
+  id: number;
+  at: Date;
+  kind: 'mesh' | 'ai' | 'warn' | 'info';
+  text: string;
+}
+
+export interface Snapshot {
+  deviceId: string;
+  label: string;
+  incidentId: string;
+  radio: 'connecting' | 'open' | 'closed' | 'off';
+  peers: PeerInfo[];
+  simUplink: boolean;
+  online: boolean;
+  uplink: boolean;
+  modelState: ModelState;
+  downloadProgress: number | null;
+  policy: Policy;
+  view: IncidentView;
+  events: EventEnvelope[];
+  acks: Map<string, string[]>;
+  blobs: Set<string>;
+  receivedAt: Map<string, Date>;
+  aiStatus: Map<string, AiStatus>;
+  log: LogEntry[];
+}
+
+const RADIOSIM_URL = import.meta.env.VITE_RADIOSIM_URL || 'ws://127.0.0.1:8787';
+/** Give the author's own device a moment to publish its suggestion before we step in. */
+const PEER_GRACE_MS = 1200;
+
+function deviceIdentity(): { deviceId: string; label: string } {
+  const key = 'beacongrid.device';
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved) return JSON.parse(saved);
+  } catch {
+    /* storage unavailable: use a fresh identity */
+  }
+  const id = { deviceId: `web-${Math.random().toString(36).slice(2, 6)}`, label: 'Staging post (Chrome)' };
+  try {
+    localStorage.setItem(key, JSON.stringify(id));
+  } catch {
+    /* ignore */
+  }
+  return id;
+}
+
+export class CommandNode {
+  private listeners = new Set<() => void>();
+  private snap: Snapshot;
+  private store!: IdbStore;
+  private node!: MeshNode;
+  private radio: { close(): void } | null = null;
+  private logSeq = 0;
+  private refreshQueued = false;
+  private inFlight = new Set<string>();
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private blobUrls = new Map<string, string>();
+
+  constructor() {
+    const { deviceId, label } = deviceIdentity();
+    this.snap = {
+      deviceId,
+      label,
+      incidentId: DEMO_INCIDENT,
+      radio: 'off',
+      peers: [],
+      simUplink: true,
+      online: navigator.onLine,
+      uplink: navigator.onLine,
+      modelState: 'unsupported',
+      downloadProgress: null,
+      policy: { ...POLICY_DEFAULTS },
+      view: projectIncident([]),
+      events: [],
+      acks: new Map(),
+      blobs: new Set(),
+      receivedAt: new Map(),
+      aiStatus: new Map(),
+      log: [],
+    };
+  }
+
+  // ---- React binding -------------------------------------------------------
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+
+  getSnapshot = (): Snapshot => this.snap;
+
+  private set(patch: Partial<Snapshot>): void {
+    this.snap = { ...this.snap, ...patch };
+    for (const fn of this.listeners) fn();
+  }
+
+  private log(kind: LogEntry['kind'], text: string): void {
+    const entry: LogEntry = { id: ++this.logSeq, at: new Date(), kind, text };
+    this.set({ log: [entry, ...this.snap.log].slice(0, 200) });
+  }
+
+  // ---- lifecycle -----------------------------------------------------------
+
+  async start(): Promise<void> {
+    this.store = await openIdbStore(journalDbName(DEMO_INCIDENT, this.snap.deviceId));
+    const modelState = await onDeviceModelState();
+    this.set({ modelState });
+    this.node = this.createNode(modelState);
+    await this.refresh();
+
+    window.addEventListener('online', this.onConnectivity);
+    window.addEventListener('offline', this.onConnectivity);
+    setInterval(() => void this.pollModel(), 5000);
+
+    this.connectRadio();
+    void loadPolicy().then((policy) => {
+      this.set({ policy });
+      this.log('info', `Routing policy loaded: capture tags ${policy.route_capture_tags.toLowerCase()}`);
+      this.scheduleTagging();
+    });
+    this.log('info', `Journal opened for ${this.snap.label} (${this.snap.deviceId})`);
+    this.scheduleTagging();
+  }
+
+  private capsFor(state: ModelState): ModelCaps {
+    return state === 'available' ? 'image+text' : 'none';
+  }
+
+  private createNode(state: ModelState): MeshNode {
+    const node = new MeshNode({
+      deviceId: this.snap.deviceId,
+      incidentId: DEMO_INCIDENT,
+      role: 'commander',
+      caps: this.capsFor(state),
+      store: this.store,
+    });
+    node.on('event', (e, from) => {
+      if (from) {
+        this.snap.receivedAt.set(e.eventId, new Date());
+        this.log('mesh', `Received ${e.eventType} from ${from}`);
+      }
+      this.queueRefresh();
+    });
+    node.on('blob', (meta, from) => {
+      if (from) this.log('mesh', `Received photo ${meta.hash.slice(7, 15)} (${Math.round(meta.size / 1024)} KB) from ${from}`);
+      this.queueRefresh();
+    });
+    node.on('ack', () => this.queueRefresh());
+    node.on('peers', (peers) => {
+      this.set({ peers });
+      this.scheduleTagging();
+    });
+    node.on('rejected', (reason, from) => this.log('warn', `Rejected data from ${from}: ${reason}`));
+    node.on('error', (err) => this.log('warn', `Mesh error: ${String(err)}`));
+    return node;
+  }
+
+  private connectRadio(): void {
+    this.radio?.close();
+    this.radio = connectRadioSim(this.node, {
+      url: RADIOSIM_URL,
+      label: this.snap.label,
+      platform: 'web',
+      onStatus: (radio) => {
+        this.set({ radio });
+        if (radio === 'closed') this.set({ peers: [] });
+      },
+      onEnv: ({ internet }) => {
+        if (internet !== this.snap.simUplink) this.log('info', `RadioSim uplink ${internet ? 'restored' : 'cut'} for this device`);
+        this.set({ simUplink: internet });
+        this.updateUplink();
+      },
+    });
+  }
+
+  private onConnectivity = () => {
+    this.set({ online: navigator.onLine });
+    this.updateUplink();
+  };
+
+  private updateUplink(): void {
+    const uplink = this.snap.online && this.snap.simUplink;
+    if (uplink !== this.snap.uplink) {
+      this.set({ uplink });
+      this.scheduleTagging();
+    }
+  }
+
+  private async pollModel(): Promise<void> {
+    const state = await onDeviceModelState();
+    if (state === this.snap.modelState) return;
+    const before = this.snap.modelState;
+    this.set({ modelState: state });
+    this.log('ai', `On-device model: ${before} → ${state}`);
+    // Peers learn our capabilities in the hello message, so reconnect when they change.
+    if (this.capsFor(before) !== this.capsFor(state)) {
+      this.node = this.createNode(state);
+      this.connectRadio();
+    }
+    this.scheduleTagging();
+  }
+
+  /** Must be called from a click handler: Chrome only downloads models after a user gesture. */
+  async prepareModel(): Promise<void> {
+    this.set({ downloadProgress: 0 });
+    this.log('ai', 'Preparing the on-device model (Gemini Nano in Chrome)');
+    try {
+      await prepareOnDeviceModel(this.snap.policy, (p) => this.set({ downloadProgress: p }));
+      this.log('ai', 'On-device model ready');
+    } catch (err) {
+      this.log('warn', `On-device model could not be prepared: ${String(err)}`);
+    } finally {
+      this.set({ downloadProgress: null });
+      await this.pollModel();
+    }
+  }
+
+  async reset(): Promise<void> {
+    this.radio?.close();
+    this.store.close();
+    await deleteIdbStore(journalDbName(DEMO_INCIDENT, this.snap.deviceId));
+    location.reload();
+  }
+
+  // ---- read model ------------------------------------------------------------
+
+  private queueRefresh(): void {
+    if (this.refreshQueued) return;
+    this.refreshQueued = true;
+    setTimeout(() => {
+      this.refreshQueued = false;
+      void this.refresh().then(() => this.scheduleTagging());
+    }, 50);
+  }
+
+  private async refresh(): Promise<void> {
+    const [events, acks, blobs] = await Promise.all([this.store.allEvents(), this.store.allAcks(), this.store.listBlobs()]);
+    this.set({ events, view: projectIncident(events), acks, blobs: new Set(blobs.map((b) => b.hash)) });
+  }
+
+  async blobUrl(hash: string): Promise<string | null> {
+    const cached = this.blobUrls.get(hash);
+    if (cached) return cached;
+    const blob = await this.store.getBlob(hash);
+    if (!blob) return null;
+    const url = URL.createObjectURL(new Blob([blob.data as BlobPart], { type: blob.meta.mime }));
+    this.blobUrls.set(hash, url);
+    return url;
+  }
+
+  // ---- authoring ---------------------------------------------------------------
+
+  /** A report entered at the staging post itself (also how judges try the app without phones). */
+  async addPhotoReport(file: File, humanStatement: string): Promise<void> {
+    const { bytes, mime } = await downscale(file);
+    const meta: BlobMeta = await this.node.addBlob(mime, bytes);
+    const jitter = () => (Math.random() - 0.5) * 0.01;
+    await this.node.append('observation.created', {
+      observationId: `obs-${ulid(Date.now()).slice(-10).toLowerCase()}`,
+      kind: 'photo',
+      humanStatement: humanStatement.trim().slice(0, 280),
+      privacyClass: 'general',
+      location: {
+        latE7: Math.round((INCIDENT_CENTRE.lat + jitter()) * 1e7),
+        lonE7: Math.round((INCIDENT_CENTRE.lon + jitter()) * 1e7),
+        accuracyM: 25,
+        simulated: true,
+      },
+      evidenceHashes: [meta.hash],
+    });
+    this.log('info', 'Photo report added at the staging post');
+  }
+
+  async confirm(obs: ObservationView, disposition: 'accepted' | 'edited', confirmed: { category: string; tags: string[]; accessState: string; summary: string }) {
+    await this.node.append('observation.confirmed', { observationId: obs.observationId, disposition, confirmed });
+  }
+
+  async secondOpinion(obs: ObservationView): Promise<void> {
+    await this.runAi(obs, 'second_opinion', true);
+  }
+
+  async retag(obs: ObservationView): Promise<void> {
+    await this.runAi(obs, 'capture_tags', true);
+  }
+
+  // ---- inference follows the mesh ----------------------------------------------
+
+  private scheduleTagging(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => void this.tagUntagged(), PEER_GRACE_MS);
+  }
+
+  private async tagUntagged(): Promise<void> {
+    for (const obs of this.snap.view.observations.values()) {
+      if (obs.kind !== 'photo' || obs.confirmed) continue;
+      if (obs.suggestions.some((s) => s.purpose === 'capture_tags')) continue;
+      // A failed request is retried by a person (Retry), not in a loop.
+      if (this.snap.aiStatus.get(obs.observationId)?.kind === 'error') continue;
+      await this.runAi(obs, 'capture_tags', false);
+    }
+  }
+
+  private async runAi(obs: ObservationView, purpose: Purpose, manual: boolean): Promise<void> {
+    const key = `${obs.observationId}:${purpose}`;
+    if (this.inFlight.has(key)) return;
+    const hash = obs.evidenceHashes[0];
+    const blob = hash ? await this.store.getBlob(hash) : undefined;
+    if (!blob) {
+      this.setAi(obs.observationId, { kind: 'waiting', reason: 'record arrived; photo still crossing the mesh' });
+      return;
+    }
+
+    this.inFlight.add(key);
+    this.setAi(obs.observationId, { kind: 'working', purpose });
+    try {
+      const r = await tagPhoto(
+        { image: blob.data, mime: blob.meta.mime, humanStatement: obs.humanStatement, privacyClass: obs.privacyClass, purpose },
+        { policy: this.snap.policy, uplink: this.snap.uplink, modelState: this.snap.modelState },
+      );
+      await this.node.append('ai.suggestion', {
+        observationId: obs.observationId,
+        purpose,
+        route: r.route,
+        model: r.model,
+        promptVersion: r.promptVersion,
+        latencyMs: r.latencyMs,
+        inferredForDeviceId: obs.authorDeviceId,
+        output: r.output,
+        ...(r.repairs.length ? { repairs: r.repairs } : {}),
+      });
+      this.setAi(obs.observationId, null);
+      const where = obs.authorDeviceId === this.snap.deviceId ? 'own report' : `photo from ${obs.authorDeviceId}`;
+      this.log('ai', `${purpose === 'second_opinion' ? 'Second opinion' : 'Tagged'} ${where}: ${r.route} in ${r.latencyMs} ms`);
+    } catch (err) {
+      if (err instanceof NoRouteError) {
+        this.setAi(obs.observationId, { kind: 'waiting', reason: err.message });
+        if (manual) this.log('warn', `No route for ${obs.observationId}: ${err.message}`);
+      } else {
+        this.setAi(obs.observationId, { kind: 'error', message: String((err as Error)?.message ?? err) });
+        this.log('warn', `AI request failed for ${obs.observationId}: ${String((err as Error)?.message ?? err)}`);
+      }
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
+  private setAi(observationId: string, status: AiStatus | null): void {
+    const aiStatus = new Map(this.snap.aiStatus);
+    if (status) aiStatus.set(observationId, status);
+    else aiStatus.delete(observationId);
+    this.set({ aiStatus });
+  }
+}
+
+/** Field photos are downscaled before they enter the journal: smaller mesh frames, same evidence. */
+async function downscale(file: File, maxSide = 1280): Promise<{ bytes: Uint8Array; mime: string }> {
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const canvas = new OffscreenCanvas(Math.round(bmp.width * scale), Math.round(bmp.height * scale));
+    canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+    return { bytes: new Uint8Array(await out.arrayBuffer()), mime: 'image/jpeg' };
+  } catch {
+    return { bytes: new Uint8Array(await file.arrayBuffer()), mime: file.type || 'image/jpeg' };
+  }
+}

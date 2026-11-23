@@ -1,0 +1,82 @@
+/**
+ * A simulated field device with no on-device model. Joins RadioSim, records a photo
+ * observation in its own journal, and waits for the mesh to bring back an AI suggestion
+ * from whichever capable node tagged it ("inference follows the mesh").
+ *
+ *   node tools/radiosim/src/field-sim.ts --photo fixtures/photos/street-flooded.jpg \
+ *        --note "Street flooded past the kerb" [--id field-sim-1] [--url ws://127.0.0.1:8787]
+ *        [--wait 180] [--confirm]
+ */
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { MemoryStore, MeshNode, ulid } from '@beacongrid/mesh-core';
+import type { AiObservationOutput } from '@beacongrid/mesh-core';
+import { connectRadioSim } from '@beacongrid/mesh-core/radiosim';
+
+const { values: args } = parseArgs({
+  options: {
+    photo: { type: 'string' },
+    note: { type: 'string', default: '' },
+    id: { type: 'string', default: `field-sim-${Math.random().toString(36).slice(2, 5)}` },
+    url: { type: 'string', default: 'ws://127.0.0.1:8787' },
+    incident: { type: 'string', default: 'demo-quake-001' },
+    wait: { type: 'string', default: '180' },
+    confirm: { type: 'boolean', default: false },
+    lat: { type: 'string', default: String(37.7749 + (Math.random() - 0.5) * 0.01) },
+    lon: { type: 'string', default: String(-122.4194 + (Math.random() - 0.5) * 0.01) },
+  },
+});
+if (!args.photo) {
+  console.error('usage: field-sim.ts --photo <jpg> [--note text] [--id deviceId] [--confirm]');
+  process.exit(2);
+}
+
+const log = (msg: string) => console.log(`${new Date().toISOString().slice(11, 19)} [${args.id}] ${msg}`);
+const node = new MeshNode({ deviceId: args.id!, incidentId: args.incident!, role: 'responder', caps: 'none', store: new MemoryStore() });
+const observationId = `obs-${ulid(Date.now()).slice(-10).toLowerCase()}`;
+
+node.on('peers', (peers) => log(`peers in range: ${peers.map((p) => `${p.deviceId}(${p.caps})`).join(', ') || 'none'}`));
+node.on('ack', (eventId, peer) => log(`delivered ${eventId.slice(-6)} to ${peer}`));
+node.on('rejected', (reason, from) => log(`rejected from ${from}: ${reason}`));
+node.on('event', async (e, from) => {
+  if (!from || e.eventType !== 'ai.suggestion' || e.payload.observationId !== observationId) return;
+  const out = e.payload.output as AiObservationOutput;
+  log(`suggestion from ${e.authorDeviceId} via ${from}: ${e.payload.route} · ${out.category} · [${out.tags.join(', ')}] · access ${out.accessState}`);
+  log(`summary: ${out.summary}`);
+  if (args.confirm) {
+    await node.append('observation.confirmed', {
+      observationId,
+      disposition: 'accepted',
+      confirmed: { category: out.category, tags: out.tags, accessState: out.accessState, summary: out.summary },
+    });
+    log('confirmed the suggestion as the responder');
+    setTimeout(() => finish(0), 3000);
+  } else {
+    setTimeout(() => finish(0), 1000);
+  }
+});
+
+const radio = connectRadioSim(node, { url: args.url!, label: `Field sim ${args.id}`, platform: 'node', onStatus: (s) => log(`radio ${s}`) });
+
+const bytes = new Uint8Array(readFileSync(args.photo));
+const meta = await node.addBlob('image/jpeg', bytes);
+await node.append('observation.created', {
+  observationId,
+  kind: 'photo',
+  humanStatement: args.note!.slice(0, 280),
+  privacyClass: 'general',
+  location: { latE7: Math.round(Number(args.lat) * 1e7), lonE7: Math.round(Number(args.lon) * 1e7), accuracyM: 10, simulated: true },
+  evidenceHashes: [meta.hash],
+});
+log(`recorded ${observationId} with photo ${meta.hash.slice(7, 15)} (${Math.round(meta.size / 1024)} KB); no local model, waiting for the mesh`);
+
+const timer = setTimeout(() => {
+  log(`no suggestion within ${args.wait}s`);
+  finish(1);
+}, Number(args.wait) * 1000);
+
+function finish(code: number) {
+  clearTimeout(timer);
+  radio.close();
+  process.exit(code);
+}
