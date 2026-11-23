@@ -253,7 +253,7 @@ fixtures/               demo incident, public-domain photos, ATTRIBUTION.md</pre
 <p>Checked on 23 Nov 2026 against the hardware on hand.</p>
 <div class="tablewrap"><table>
 <tr><th>Target</th><th>On-device inference</th><th>Status</th><th>Role</th></tr>
-<tr><td>Desktop Chrome 155 (this workstation)</td><td>Gemini Nano via Prompt API, text + image</td><td class="unk">To confirm in the Firebase spike</td><td>Command web; on-device triage</td></tr>
+<tr><td>Desktop Chrome 155 (Linux workstation: 24 cores, 62 GB RAM, GTX 1650 with 4 GB VRAM)</td><td>Gemini Nano via Prompt API, text + image</td><td><span class="bad">Prompt API is present but <code>LanguageModel.availability()</code> returns "unavailable"</span> for text and for text + image. Cause not yet known: check <code>chrome://on-device-internals</code> and the Prompt API flags.</td><td>Command web; on-device photo tagging. <strong>Top risk.</strong></td></tr>
 <tr><td>iOS 27.1 Simulator on the Mac mini (M2, macOS 27, Xcode 27.1)</td><td>Apple Foundation Models, text</td><td><span class="ok">Host model reports available.</span> In-simulator run still to confirm.</td><td>iOS field app; easy to film</td></tr>
 <tr><td>Android emulators (this workstation, 62 GB RAM)</td><td>None expected</td><td><span class="bad">Not supported</span> per third-party guides; Google's docs are silent</td><td>Mesh fleet; shows honest cloud fallback</td></tr>
 <tr><td>Attached phone: Nothing Phone (1), Android 15</td><td>None</td><td><span class="bad">No AICore package; not on the ML Kit device list</span></td><td>Mesh peer and Nearby shot only</td></tr>
@@ -339,6 +339,7 @@ fixtures/               demo incident, public-domain photos, ATTRIBUTION.md</pre
 <h2>14. Risks</h2>
 <div class="tablewrap"><table>
 <tr><th>Risk</th><th>Response</th></tr>
+<tr><td>Chrome on the workstation reports the on-device model as unavailable</td><td>Resolve first: inspect <code>chrome://on-device-internals</code>, enable the Prompt API flags from the Firebase web guide, retest. If it cannot be made available here, try Chrome on the Mac mini or another machine. Without any Chrome on-device target, on-device inference rests on iOS text alone and the image pattern becomes cloud-only.</td></tr>
 <tr><td>No Gemini Nano 4 Android phone (confirmed)</td><td>On-device shown in Chrome and iOS; Android's limitation is shown honestly and drives the mesh-inference idea</td></tr>
 <tr><td>Foundation Models does not run inside the iOS Simulator despite the host reporting available</td><td>Spike on day 1; fall back to a physical iPhone, or a macOS build of the same SwiftUI app</td></tr>
 <tr><td>Hybrid SDKs are experimental on Android and iOS and may change</td><td>Pin versions; wrap each SDK behind the router; spike on day 1</td></tr>
