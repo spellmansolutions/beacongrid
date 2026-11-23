@@ -1,0 +1,293 @@
+import BeaconGridKit
+import Foundation
+import Network
+import Observation
+
+/// The field device: journal, mesh node, RadioSim radio and read model. Capture never waits
+/// for a model or a network: a report is journaled first, then structured, then shared.
+@MainActor
+@Observable
+final class FieldModel {
+  static let incidentId = "demo-quake-001"
+
+  struct LogLine: Identifiable {
+    let id = UUID()
+    let at = Date()
+    let text: String
+  }
+
+  enum AIState: Equatable {
+    case working
+    case waiting(String)
+    case failed(String)
+  }
+
+  let deviceId: String
+  let label: String
+  private(set) var radio: RadioSimTransport.Status = .closed
+  private(set) var peers: [PeerInfo] = []
+  private(set) var simUplink = false
+  private(set) var networkUp = true
+  private(set) var modelAvailability: ModelAvailability = FieldAI.availability()
+  private(set) var view = IncidentView()
+  private(set) var acks: [String: [String]] = [:]
+  private(set) var blobs: Set<String> = []
+  private(set) var aiState: [String: AIState] = [:]
+  private(set) var log: [LogLine] = []
+
+  var radioSimURL: String {
+    didSet { UserDefaults.standard.set(radioSimURL, forKey: "radioSimURL") }
+  }
+
+  /// RadioSim's simulated uplink when connected to it; the real network otherwise.
+  var uplink: Bool { radio == .open ? simUplink && networkUp : networkUp }
+
+  private var store: FileStore!
+  private var node: MeshNode!
+  private var transport: RadioSimTransport?
+  private let pathMonitor = NWPathMonitor()
+  private var refreshQueued = false
+  private var monitoring = false
+  private var autoReported = false
+
+  init() {
+    let defaults = UserDefaults.standard
+    if let id = defaults.string(forKey: "deviceId") {
+      deviceId = id
+    } else {
+      deviceId = "ios-" + String(UUID().uuidString.prefix(4)).lowercased()
+      defaults.set(deviceId, forKey: "deviceId")
+    }
+    label = "iPhone field (\(deviceId))"
+    radioSimURL =
+      ProcessInfo.processInfo.environment["BEACONGRID_RADIOSIM_URL"] ?? defaults.string(forKey: "radioSimURL") ?? "ws://127.0.0.1:8787"
+  }
+
+  static var journalDirectory: URL {
+    URL.applicationSupportDirectory.appending(path: "journal/\(incidentId)")
+  }
+
+  func start() async {
+    do {
+      store = try FileStore(directory: Self.journalDirectory)
+    } catch {
+      say("Journal could not be opened: \(error.localizedDescription)")
+      return
+    }
+    makeNode()
+    await refresh()
+    if !monitoring {
+      monitoring = true
+      pathMonitor.pathUpdateHandler = { [weak self] path in
+        Task { @MainActor in self?.networkUp = path.status == .satisfied }
+      }
+      pathMonitor.start(queue: .main)
+      Task { await self.retryLoop() }
+    }
+    connectRadio()
+    say("Journal opened: \(view.observations.count) reports on this phone")
+    say(modelAvailability.text)
+    FieldAI.prewarm()
+    #if DEBUG
+      // Test hook for scripted Simulator runs (simctl cannot tap): file one report at launch.
+      let env = ProcessInfo.processInfo.environment
+      if let note = env["BEACONGRID_AUTOREPORT"], !autoReported {
+        autoReported = true
+        await saveReport(note: note, personRelated: env["BEACONGRID_AUTOREPORT_PERSON"] == "1", photo: nil)
+      }
+    #endif
+  }
+
+  private func makeNode() {
+    node = MeshNode(
+      deviceId: deviceId, incidentId: Self.incidentId, role: .responder,
+      caps: modelAvailability.isAvailable ? .text : .none, store: store)
+    Task {
+      await node.on { [weak self] e in
+        Task { @MainActor in self?.handle(e) }
+      }
+    }
+  }
+
+  func connectRadio() {
+    transport?.close()
+    guard let url = URL(string: radioSimURL) else { return }
+    let t = RadioSimTransport(
+      node: node, url: url, label: label, platform: "ios", startOnline: false,
+      onStatus: { [weak self] s in Task { @MainActor in self?.radioStatus(s) } },
+      onEnv: { [weak self] on in Task { @MainActor in self?.env(on) } })
+    transport = t
+    t.start()
+  }
+
+  private func radioStatus(_ s: RadioSimTransport.Status) {
+    if s != radio, s != .connecting { say(s == .open ? "Mesh radio on (RadioSim)" : "Mesh radio off") }
+    radio = s
+    if s != .open { peers = [] }
+  }
+
+  private func env(_ on: Bool) {
+    if on != simUplink { say(on ? "Uplink restored (RadioSim)" : "Uplink cut (RadioSim)") }
+    simUplink = on
+    if on { Task { await retryUntagged() } }
+  }
+
+  private func handle(_ e: MeshEvent) {
+    switch e {
+    case .event(let env, let from):
+      if let from {
+        say("Received \(env.eventType) from \(from)")
+        if env.eventType == "ai.suggestion", env.payload["inferredForDeviceId"]?.string == deviceId {
+          say("A peer (\(env.authorDeviceId)) tagged your photo: \(env.payload["route"]?.string ?? "")")
+        }
+        if env.eventType == "task.created" { say("New task approved by \(env.payload["approvedBy"]?.string ?? "?")") }
+      }
+      queueRefresh()
+    case .blob, .ack: queueRefresh()
+    case .peers(let p): peers = p.filter(\.compatible)
+    case .rejected(let reason, let from): say("Rejected data from \(from): \(reason)")
+    }
+  }
+
+  private func queueRefresh() {
+    guard !refreshQueued else { return }
+    refreshQueued = true
+    Task {
+      try? await Task.sleep(for: .milliseconds(80))
+      refreshQueued = false
+      await refresh()
+    }
+  }
+
+  private func refresh() async {
+    let events = await store.allEvents()
+    var a: [String: [String]] = [:]
+    for e in events { a[e.eventId] = await store.getAcks(e.eventId) }
+    view = projectIncident(events)
+    acks = a
+    blobs = Set(await store.listBlobs().map(\.hash))
+  }
+
+  func say(_ text: String) {
+    log.insert(LogLine(text: text), at: 0)
+    if log.count > 100 { log.removeLast() }
+  }
+
+  // MARK: capture
+
+  /// Journal first, then try to structure. A saved report is never lost to a model or network failure.
+  func saveReport(note: String, personRelated: Bool, photo: Data?) async {
+    let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    var evidence: [JSONValue] = []
+    do {
+      if let photo {
+        let meta = try await node.addBlob(mime: "image/jpeg", data: photo)
+        evidence.append(.string(meta.hash))
+      }
+      let observationId = "obs-" + String(ulid().suffix(10)).lowercased()
+      // Demo location near the simulated incident centre; flagged as simulated everywhere.
+      let lat = 37.7749 + Double.random(in: -0.004...0.004)
+      let lon = -122.4194 + Double.random(in: -0.004...0.004)
+      try await node.append(
+        "observation.created",
+        [
+          "observationId": .string(observationId),
+          "kind": .string(photo == nil ? "note" : "photo"),
+          "humanStatement": .string(String(trimmed.prefix(280))),
+          "privacyClass": .string(personRelated ? "person_related" : "general"),
+          "location": ["latE7": .int(Int64(lat * 1e7)), "lonE7": .int(Int64(lon * 1e7)), "accuracyM": 15, "simulated": true],
+          "evidenceHashes": .array(evidence),
+        ])
+      say(photo == nil ? "Note saved to the journal" : "Photo report saved; a peer with an image model can tag the photo")
+      await refresh()
+      if !trimmed.isEmpty { await structure(observationId) }
+    } catch {
+      say("Could not save: \(error.localizedDescription)")
+    }
+  }
+
+  func structure(_ observationId: String) async {
+    guard let obs = view.observations[observationId], obs.confirmed == nil else { return }
+    aiState[observationId] = .working
+    do {
+      let r = try await FieldAI.structure(note: obs.humanStatement, personRelated: obs.privacyClass == "person_related", uplink: uplink)
+      var payload: [String: JSONValue] = [
+        "observationId": .string(observationId), "purpose": "capture_tags", "route": .string(r.route), "model": .string(r.model),
+        "promptVersion": .string(r.promptVersion), "latencyMs": .int(Int64(r.latencyMs)), "inferredForDeviceId": .string(obs.authorDeviceId),
+        "output": r.output.json,
+      ]
+      if !r.repairs.isEmpty { payload["repairs"] = .array(r.repairs.map(JSONValue.string)) }
+      try await node.append("ai.suggestion", payload)
+      aiState[observationId] = nil
+      say("Structured \(r.route == "ON_DEVICE" ? "on this phone" : "in the cloud") in \(r.latencyMs) ms")
+    } catch let e as NoRoute {
+      aiState[observationId] = .waiting(e.localizedDescription)
+    } catch {
+      aiState[observationId] = .failed(error.localizedDescription)
+      say("AI failed: \(error.localizedDescription)")
+    }
+    await refresh()
+  }
+
+  /// Notes that waited for an uplink or a model are retried when either arrives.
+  private func retryUntagged() async {
+    for obs in view.observations.values where obs.authorDeviceId == deviceId && obs.confirmed == nil && obs.suggestions.isEmpty {
+      if case .waiting = aiState[obs.observationId] ?? .waiting("") { await structure(obs.observationId) }
+    }
+  }
+
+  private func retryLoop() async {
+    while true {
+      try? await Task.sleep(for: .seconds(10))
+      let now = FieldAI.availability()
+      if now != modelAvailability {
+        modelAvailability = now
+        say(now.text)
+        await retryUntagged()
+      }
+    }
+  }
+
+  func confirm(_ obs: FieldObservation, output: AIOutput, disposition: String) async {
+    _ = try? await node.append(
+      "observation.confirmed",
+      [
+        "observationId": .string(obs.observationId), "disposition": .string(disposition),
+        "confirmed": [
+          "category": .string(output.category), "tags": .array(output.tags.map(JSONValue.string)),
+          "accessState": .string(output.accessState), "summary": .string(output.summary),
+        ],
+      ])
+    say("Report confirmed (\(disposition))")
+    await refresh()
+  }
+
+  func setTask(_ task: FieldTask, status: String) async {
+    _ = try? await node.append("task.status", ["taskId": .string(task.taskId), "status": .string(status)])
+    say("Task marked \(status.replacingOccurrences(of: "_", with: " "))")
+    await refresh()
+  }
+
+  func reset() async {
+    transport?.close()
+    try? FileStore.wipe(directory: Self.journalDirectory)
+    aiState = [:]
+    await start()
+  }
+
+  // MARK: read helpers
+
+  func delivery(_ obs: FieldObservation) -> DeliveryState {
+    deliveryState(eventId: obs.createdEventId, acks: acks[obs.createdEventId] ?? [], view: view)
+  }
+
+  var myReports: [FieldObservation] {
+    view.observations.values.filter { $0.authorDeviceId == deviceId }.sorted { $0.occurredAt > $1.occurredAt }
+  }
+
+  var myTasks: [FieldTask] {
+    view.tasks.values.filter { $0.assigneeDeviceId == nil || $0.assigneeDeviceId == deviceId }.sorted { $0.createdAt > $1.createdAt }
+  }
+
+  func photo(_ hash: String) async -> Data? { await store.getBlob(hash)?.data }
+}

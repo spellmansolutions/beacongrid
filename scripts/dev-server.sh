@@ -5,7 +5,8 @@
 #   scripts/dev-server.sh start|stop|restart|status|logs        RadioSim
 #   scripts/dev-server.sh web-start|web-stop|web-logs             Command web (Vite) on :5173
 #
-# HOST=0.0.0.0 scripts/dev-server.sh start   # reachable from the LAN (iOS Simulator on another machine)
+# HOST=127.0.0.1,100.64.0.1 scripts/dev-server.sh start   # also on one private (VPN/mesh) address,
+#                                                         # for the iOS Simulator on another machine
 set -euo pipefail
 
 APP="beacongrid-radiosim"

@@ -20,7 +20,8 @@ import type { LinkMode, SimOut } from './sim.ts';
  *   POST /api/link      {a,b,mode}      POST /api/internet {id,on}
  *
  * This is a development and demo tool with no authentication. It binds to 127.0.0.1 unless
- * HOST is set; use HOST=0.0.0.0 only on a trusted LAN (for the iOS Simulator on another machine).
+ * HOST is set. HOST takes a comma-separated list: add one private address (a VPN or mesh
+ * interface) for a simulator on another machine, e.g. HOST=127.0.0.1,100.64.0.1.
  */
 
 export interface RadioSimServer {
@@ -168,9 +169,19 @@ export async function startRadioSim(opts: { port?: number; host?: string; rangeM
     }, 50);
   });
 
-  await new Promise<void>((resolve) => http.listen(opts.port ?? 8787, opts.host ?? '127.0.0.1', resolve));
+  // host may list several addresses (e.g. "127.0.0.1,100.64.0.1"): loopback for local apps plus
+  // one private interface for a simulator on another machine. Never all interfaces by default.
+  const [firstHost, ...moreHosts] = (opts.host ?? '127.0.0.1').split(',').map((h) => h.trim()).filter(Boolean);
+  await new Promise<void>((resolve) => http.listen(opts.port ?? 8787, firstHost, resolve));
   const addr = http.address();
   const port = typeof addr === 'object' && addr ? addr.port : (opts.port ?? 8787);
+  const extra: Server[] = [];
+  for (const h of moreHosts) {
+    const srv = createHttpServer((req, res) => http.emit('request', req, res));
+    srv.on('upgrade', (req, socket, head) => http.emit('upgrade', req, socket, head));
+    await new Promise<void>((resolve) => srv.listen(port, h, resolve));
+    extra.push(srv);
+  }
 
   return {
     sim,
@@ -180,6 +191,7 @@ export async function startRadioSim(opts: { port?: number; host?: string; rangeM
       new Promise<void>((resolve) => {
         for (const ws of [...controls, ...devices]) ws.terminate();
         wss.close();
+        for (const srv of extra) srv.close();
         http.close(() => resolve());
       }),
   };

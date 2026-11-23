@@ -34,3 +34,9 @@ CLAUDE.local.md
 
 # OS
 .DS_Store
+
+# iOS: Firebase config (contains an API key) and Xcode user state
+apps/field-ios/BeaconGridField/GoogleService-Info.plist
+xcuserdata/
+*.xcuserstate
+apps/field-ios/BeaconGridKit/.build/

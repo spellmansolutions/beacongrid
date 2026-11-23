@@ -1,0 +1,152 @@
+import Foundation
+
+/// Deterministic read model for the field app, a subset of packages/mesh-core/src/projection.ts.
+/// Every device derives the same view from the same set of events, whatever their order.
+
+public struct AIOutput: Sendable, Equatable, Codable {
+  public var category: String
+  public var tags: [String]
+  public var accessState: String
+  public var summary: String
+  public var mentionsPerson: Bool
+  public var needsHumanReview: Bool
+
+  public init(category: String, tags: [String], accessState: String, summary: String, mentionsPerson: Bool, needsHumanReview: Bool) {
+    self.category = category
+    self.tags = tags
+    self.accessState = accessState
+    self.summary = summary
+    self.mentionsPerson = mentionsPerson
+    self.needsHumanReview = needsHumanReview
+  }
+
+  public var json: JSONValue {
+    .object([
+      "category": .string(category), "tags": .array(tags.map(JSONValue.string)), "accessState": .string(accessState),
+      "summary": .string(summary), "mentionsPerson": .bool(mentionsPerson), "needsHumanReview": .bool(needsHumanReview),
+    ])
+  }
+
+  init?(_ v: JSONValue?) {
+    guard let o = v?.object, let c = o["category"]?.string else { return nil }
+    category = c
+    tags = o["tags"]?.stringArray ?? []
+    accessState = o["accessState"]?.string ?? "unknown"
+    summary = o["summary"]?.string ?? ""
+    mentionsPerson = o["mentionsPerson"]?.bool ?? false
+    needsHumanReview = o["needsHumanReview"]?.bool ?? false
+  }
+}
+
+public struct Suggestion: Sendable, Identifiable, Equatable {
+  public var id: String { eventId }
+  public var eventId: String
+  public var output: AIOutput
+  public var route: String
+  public var model: String
+  public var promptVersion: String
+  public var purpose: String
+  public var inferredByDeviceId: String
+  public var at: String
+}
+
+public struct Confirmed: Sendable, Equatable {
+  public var category: String
+  public var tags: [String]
+  public var accessState: String
+  public var summary: String
+  public var disposition: String
+  public var byDeviceId: String
+}
+
+public struct FieldObservation: Sendable, Identifiable, Equatable {
+  public var id: String { observationId }
+  public var observationId: String
+  public var createdEventId: String
+  public var authorDeviceId: String
+  public var occurredAt: String
+  public var kind: String
+  public var humanStatement: String
+  public var privacyClass: String
+  public var evidenceHashes: [String]
+  public var suggestions: [Suggestion] = []
+  public var confirmed: Confirmed?
+  public var cloudAccepted = false
+}
+
+public struct FieldTask: Sendable, Identifiable, Equatable {
+  public var id: String { taskId }
+  public var taskId: String
+  public var eventId: String
+  public var description: String
+  public var assigneeDeviceId: String?
+  public var approvedBy: String
+  public var status: String
+  public var createdAt: String
+}
+
+public struct IncidentView: Sendable, Equatable {
+  public var observations: [String: FieldObservation] = [:]
+  public var tasks: [String: FieldTask] = [:]
+  public var cloudAccepted: Set<String> = []
+  public init() {}
+}
+
+public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
+  var v = IncidentView()
+  let sorted = events.sorted { ($0.occurredAt, $0.eventId) < ($1.occurredAt, $1.eventId) }
+
+  for e in sorted {
+    let p = e.payload
+    switch e.eventType {
+    case "observation.created":
+      guard let id = p["observationId"]?.string, v.observations[id] == nil else { continue }
+      v.observations[id] = FieldObservation(
+        observationId: id, createdEventId: e.eventId, authorDeviceId: e.authorDeviceId, occurredAt: e.occurredAt,
+        kind: p["kind"]?.string == "photo" ? "photo" : "note", humanStatement: p["humanStatement"]?.string ?? "",
+        privacyClass: p["privacyClass"]?.string == "person_related" ? "person_related" : "general",
+        evidenceHashes: p["evidenceHashes"]?.stringArray ?? [])
+    case "task.created":
+      // A task without a named approver is ignored: AI can never dispatch.
+      guard let id = p["taskId"]?.string, v.tasks[id] == nil, let by = p["approvedBy"]?.string, !by.isEmpty else { continue }
+      v.tasks[id] = FieldTask(
+        taskId: id, eventId: e.eventId, description: p["description"]?.string ?? "", assigneeDeviceId: p["assigneeDeviceId"]?.string,
+        approvedBy: by, status: "open", createdAt: e.occurredAt)
+    case "sync.cloud_accepted":
+      v.cloudAccepted.formUnion(p["eventIds"]?.stringArray ?? [])
+    default: break
+    }
+  }
+
+  for e in sorted {
+    let p = e.payload
+    switch e.eventType {
+    case "ai.suggestion":
+      guard let id = p["observationId"]?.string, v.observations[id] != nil, let out = AIOutput(p["output"]) else { continue }
+      v.observations[id]!.suggestions.append(Suggestion(
+        eventId: e.eventId, output: out, route: p["route"]?.string == "IN_CLOUD" ? "IN_CLOUD" : "ON_DEVICE",
+        model: p["model"]?.string ?? "", promptVersion: p["promptVersion"]?.string ?? "",
+        purpose: p["purpose"]?.string == "second_opinion" ? "second_opinion" : "capture_tags",
+        inferredByDeviceId: e.authorDeviceId, at: e.occurredAt))
+    case "observation.confirmed":
+      guard let id = p["observationId"]?.string, v.observations[id] != nil, let c = p["confirmed"]?.object else { continue }
+      let d = p["disposition"]?.string
+      v.observations[id]!.confirmed = Confirmed(
+        category: c["category"]?.string ?? "unknown", tags: c["tags"]?.stringArray ?? [], accessState: c["accessState"]?.string ?? "unknown",
+        summary: c["summary"]?.string ?? "", disposition: d == "accepted" || d == "edited" ? d! : "manual", byDeviceId: e.authorDeviceId)
+    case "task.status":
+      let allowed: Set<String> = ["acknowledged", "in_progress", "done", "unable"]
+      if let id = p["taskId"]?.string, let s = p["status"]?.string, allowed.contains(s), v.tasks[id] != nil { v.tasks[id]!.status = s }
+    default: break
+    }
+  }
+  for id in v.observations.keys { v.observations[id]!.cloudAccepted = v.cloudAccepted.contains(v.observations[id]!.createdEventId) }
+  return v
+}
+
+public enum DeliveryState: String, Sendable { case localOnly = "Only on this phone", peerReceived = "Reached a peer", cloudAccepted = "Safe in the cloud" }
+
+public func deliveryState(eventId: String, acks: [String], view: IncidentView) -> DeliveryState {
+  if view.cloudAccepted.contains(eventId) { return .cloudAccepted }
+  return acks.isEmpty ? .localOnly : .peerReceived
+}
