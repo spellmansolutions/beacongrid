@@ -186,8 +186,9 @@ real cluster to find. A person drives Command web and talks; Enter advances each
 RADIOSIM_FROM_IOS=ws://<LAN address>:8787 scripts/demo-take.sh
 ```
 
-Keep Command web's tab in front while filming: Chrome slows on-device inference in background tabs
-(tagging took about 10 s in front and up to a minute behind). Sourced figures for the opening are
+On-device photo tagging on the workstation's CPU model took between 10 s and a minute across
+rehearsals, so leave room for it in the take, and keep Command web's tab in front. Sourced figures
+for the opening are
 in [`docs/impact-sources.md`](docs/impact-sources.md).
 
 ### Topology view
