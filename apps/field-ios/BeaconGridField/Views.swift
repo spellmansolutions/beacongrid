@@ -4,7 +4,7 @@ import SwiftUI
 
 struct RootView: View {
   @Environment(FieldModel.self) private var model
-  /// Scripted Simulator runs (simctl cannot tap) may open on another tab: BEACONGRID_TAB=journal|tasks|status.
+  /// Scripted Simulator runs (simctl cannot tap) may open on another tab: BEACONGRID_TAB=journal|tasks|chat|status.
   @State private var tab: String = {
     #if DEBUG
       return ProcessInfo.processInfo.environment["BEACONGRID_TAB"] ?? "report"
@@ -14,13 +14,20 @@ struct RootView: View {
   }()
 
   var body: some View {
-    TabView(selection: $tab) {
-      Tab("Report", systemImage: "square.and.pencil", value: "report") { NavigationStack { CaptureView() } }
-      Tab("Journal", systemImage: "list.bullet.rectangle", value: "journal") { NavigationStack { JournalView() } }
-      Tab("Tasks", systemImage: "checklist", value: "tasks") { NavigationStack { TasksView() } }
-        .badge(model.myTasks.filter { $0.status == "open" }.count)
-      Tab("Status", systemImage: "antenna.radiowaves.left.and.right", value: "status") { NavigationStack { StatusView() } }
+    VStack(spacing: 0) {
+      // While an urgent broadcast is active it stays on screen whatever the tab.
+      UrgentBroadcastStrip { tab = "chat" }
+      TabView(selection: $tab) {
+        Tab("Report", systemImage: "square.and.pencil", value: "report") { NavigationStack { CaptureView() } }
+        Tab("Journal", systemImage: "list.bullet.rectangle", value: "journal") { NavigationStack { JournalView() } }
+        Tab("Tasks", systemImage: "checklist", value: "tasks") { NavigationStack { TasksView() } }
+          .badge(model.myTasks.filter { $0.status == "open" }.count)
+        Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: "chat") { NavigationStack { ChatView() } }
+          .badge(model.unreadCount)
+        Tab("Status", systemImage: "antenna.radiowaves.left.and.right", value: "status") { NavigationStack { StatusView() } }
+      }
     }
+    .background(Ledger.ground)
     .tint(Ledger.accent)
   }
 }
@@ -181,7 +188,7 @@ struct CaptureView: View {
     .onChange(of: pickerItem) { _, item in
       Task {
         guard let data = try? await item?.loadTransferable(type: Data.self), let img = UIImage(data: data) else { return }
-        photo = downscale(img)
+        photo = downscaleJPEG(img)
       }
     }
   }
@@ -253,15 +260,16 @@ struct CaptureView: View {
     stage = .idle
   }
 
-  /// Field photos are downscaled before they enter the journal: smaller mesh frames, same evidence.
-  private func downscale(_ img: UIImage, maxSide: CGFloat = 1280) -> Data? {
-    let scale = min(1, maxSide / max(img.size.width, img.size.height))
-    let size = CGSize(width: img.size.width * scale, height: img.size.height * scale)
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1
-    return UIGraphicsImageRenderer(size: size, format: format).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
-      .jpegData(compressionQuality: 0.85)
-  }
+}
+
+/// Field photos are downscaled before they enter the journal: smaller mesh frames, same evidence.
+func downscaleJPEG(_ img: UIImage, maxSide: CGFloat = 1280) -> Data? {
+  let scale = min(1, maxSide / max(img.size.width, img.size.height))
+  let size = CGSize(width: img.size.width * scale, height: img.size.height * scale)
+  let format = UIGraphicsImageRendererFormat()
+  format.scale = 1
+  return UIGraphicsImageRenderer(size: size, format: format).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
+    .jpegData(compressionQuality: 0.85)
 }
 
 /// What the pre-send check found, one finding at a time: personal details first, then a repeat.

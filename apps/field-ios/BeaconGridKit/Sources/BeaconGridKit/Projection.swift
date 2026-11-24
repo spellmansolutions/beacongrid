@@ -112,9 +112,97 @@ public struct FieldTask: Sendable, Identifiable, Equatable {
   public var observationIds: [String] = []
 }
 
+/// Where a message was sent from (as in observation.created's `location`).
+public struct MessageLocation: Sendable, Equatable {
+  public var latE7: Int64
+  public var lonE7: Int64
+  public var accuracyM: Double
+  public var simulated: Bool
+  public init(latE7: Int64, lonE7: Int64, accuracyM: Double, simulated: Bool) {
+    self.latE7 = latE7
+    self.lonE7 = lonE7
+    self.accuracyM = accuracyM
+    self.simulated = simulated
+  }
+
+  init?(_ v: JSONValue?) {
+    guard let o = v?.object, let p = GeoPoint(v) else { return nil }
+    latE7 = p.latE7
+    lonE7 = p.lonE7
+    switch o["accuracyM"] {
+    case .int(let i): accuracyM = Double(i)
+    case .double(let d): accuracyM = d
+    default: accuracyM = 0
+    }
+    simulated = o["simulated"]?.bool == true
+  }
+}
+
+/// A chat message. `to` nil = everyone on the incident. Every device relays and can read it:
+/// addressed, not private.
+public struct FieldMessage: Sendable, Identifiable, Equatable {
+  public var id: String { messageId }
+  public var messageId: String
+  public var eventId: String
+  public var authorDeviceId: String
+  /// Optional sender name ("Sam, team B").
+  public var authorLabel: String
+  public var to: String?
+  public var text: String
+  public var evidenceHashes: [String]
+  public var replyTo: String?
+  public var privacyClass: String
+  public var location: MessageLocation?
+  public var at: String
+
+  public init(
+    messageId: String, eventId: String, authorDeviceId: String, authorLabel: String = "", to: String? = nil, text: String,
+    evidenceHashes: [String] = [], replyTo: String? = nil, privacyClass: String = "general", location: MessageLocation? = nil, at: String
+  ) {
+    self.messageId = messageId
+    self.eventId = eventId
+    self.authorDeviceId = authorDeviceId
+    self.authorLabel = authorLabel
+    self.to = to
+    self.text = text
+    self.evidenceHashes = evidenceHashes
+    self.replyTo = replyTo
+    self.privacyClass = privacyClass
+    self.location = location
+    self.at = at
+  }
+}
+
+/// A commander's broadcast to every device. Relayed like any event; shown until it expires.
+public struct FieldBroadcast: Sendable, Identifiable, Equatable {
+  public var id: String { broadcastId }
+  public var broadcastId: String
+  public var eventId: String
+  public var authorDeviceId: String
+  public var issuedBy: String
+  public var text: String
+  /// "info" | "urgent"
+  public var priority: String
+  public var expiresAt: String
+  public var at: String
+
+  public init(broadcastId: String, eventId: String, authorDeviceId: String, issuedBy: String, text: String, priority: String, expiresAt: String, at: String) {
+    self.broadcastId = broadcastId
+    self.eventId = eventId
+    self.authorDeviceId = authorDeviceId
+    self.issuedBy = issuedBy
+    self.text = text
+    self.priority = priority
+    self.expiresAt = expiresAt
+    self.at = at
+  }
+}
+
 public struct IncidentView: Sendable, Equatable {
   public var observations: [String: FieldObservation] = [:]
   public var tasks: [String: FieldTask] = [:]
+  public var messages: [String: FieldMessage] = [:]
+  public var broadcasts: [String: FieldBroadcast] = [:]
   public var cloudAccepted: Set<String> = []
   public init() {}
 }
@@ -141,6 +229,30 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
         approvedBy: by, status: "open", createdAt: e.occurredAt, observationIds: p["observationIds"]?.stringArray ?? [])
     case "sync.cloud_accepted":
       v.cloudAccepted.formUnion(p["eventIds"]?.stringArray ?? [])
+    case "message.posted":
+      let text = String((p["text"]?.string ?? "").prefix(500))
+      let evidence = p["evidenceHashes"]?.stringArray ?? []
+      guard let id = p["messageId"]?.string, !id.isEmpty, v.messages[id] == nil, !text.isEmpty || !evidence.isEmpty else { continue }
+      let to = p["to"]?.string ?? ""
+      let replyTo = p["replyTo"]?.string ?? ""
+      v.messages[id] = FieldMessage(
+        messageId: id, eventId: e.eventId, authorDeviceId: e.authorDeviceId, authorLabel: String((p["authorLabel"]?.string ?? "").prefix(40)),
+        to: to.isEmpty || to == "all" ? nil : to, text: text, evidenceHashes: Array(evidence.prefix(1)),
+        replyTo: replyTo.isEmpty ? nil : replyTo,
+        privacyClass: p["privacyClass"]?.string == "person_related" ? "person_related" : "general",
+        location: MessageLocation(p["location"]), at: e.occurredAt)
+    case "broadcast.issued":
+      let text = String((p["text"]?.string ?? "").prefix(280))
+      // Like a task, a broadcast without a named person behind it is ignored.
+      guard let id = p["broadcastId"]?.string, !id.isEmpty, !text.isEmpty, let by = p["issuedBy"]?.string, !by.isEmpty,
+        v.broadcasts[id] == nil
+      else { continue }
+      let expires = p["expiresAt"]?.string ?? ""
+      v.broadcasts[id] = FieldBroadcast(
+        broadcastId: id, eventId: e.eventId, authorDeviceId: e.authorDeviceId, issuedBy: String(by.prefix(60)), text: text,
+        priority: p["priority"]?.string == "urgent" ? "urgent" : "info",
+        expiresAt: expires.isEmpty ? (parseTimestamp(e.occurredAt).map { isoTimestamp($0.addingTimeInterval(2 * 3600)) } ?? "") : expires,
+        at: e.occurredAt)
     default: break
     }
   }

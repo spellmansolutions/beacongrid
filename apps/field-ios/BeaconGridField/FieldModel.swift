@@ -36,6 +36,12 @@ final class FieldModel {
   private(set) var blobs: Set<String> = []
   private(set) var aiState: [String: AIState] = [:]
   private(set) var log: [LogLine] = []
+  /// Other devices seen in the journal or in radio range: the "To" choices for a message.
+  private(set) var knownDevices: [String] = []
+  /// Ticks every 10 s so broadcasts drop off when they expire.
+  private(set) var clock = Date()
+  /// "Read up to" for this incident's chat (UserDefaults, per incident). Empty: nothing read yet.
+  private(set) var chatReadAt = ""
 
   var radioSimURL: String {
     didSet { UserDefaults.standard.set(radioSimURL, forKey: "radioSimURL") }
@@ -54,6 +60,7 @@ final class FieldModel {
   private var refreshQueued = false
   private var monitoring = false
   private var autoReported = false
+  private var autoMessaged = false
   /** Set once RadioSim has said which demo run is live, so a scripted report lands in it. */
   private var runKnown = false
 
@@ -84,6 +91,7 @@ final class FieldModel {
       return
     }
     makeNode()
+    loadChatReadAt()
     await refresh()
     if !monitoring {
       monitoring = true
@@ -115,6 +123,18 @@ final class FieldModel {
           say("Scripted run: sending the redacted note")
         }
         await saveReport(note: send, personRelated: env["BEACONGRID_AUTOREPORT_PERSON"] == "1", photo: photo, at: place)
+      }
+      // Same for one chat message to everyone, after the run is known.
+      if let text = env["BEACONGRID_AUTOMESSAGE"], !autoMessaged {
+        autoMessaged = true
+        for _ in 0..<40 where !runKnown { try? await Task.sleep(for: .milliseconds(250)) }
+        let check = await checkMessage(text)
+        var send = text
+        if let p = check.personal {
+          send = p.redacted
+          say("Scripted run: sending the redacted message")
+        }
+        await postMessage(text: send, to: nil, photo: nil, personRelated: false, replyTo: nil)
       }
       autoAcknowledge = env["BEACONGRID_AUTOACK"] == "1"
       // Scripted runs: brief the first task once one arrives, and write the result where a
@@ -202,10 +222,15 @@ final class FieldModel {
           say("A peer (\(env.authorDeviceId)) tagged your photo: \(env.payload["route"]?.string ?? "")")
         }
         if env.eventType == "task.created" { say("New task approved by \(env.payload["approvedBy"]?.string ?? "?")") }
+        if env.eventType == "broadcast.issued" {
+          say("\(env.payload["priority"]?.string == "urgent" ? "Urgent broadcast" : "Broadcast") from \(env.payload["issuedBy"]?.string ?? "?")")
+        }
       }
       queueRefresh()
     case .blob, .ack: queueRefresh()
-    case .peers(let p): peers = p.filter(\.compatible)
+    case .peers(let p):
+      peers = p.filter(\.compatible)
+      queueRefresh()
     case .rejected(let reason, let from): say("Rejected data from \(from): \(reason)")
     }
   }
@@ -226,6 +251,8 @@ final class FieldModel {
     for e in events { a[e.eventId] = await store.getAcks(e.eventId) }
     view = projectIncident(events)
     acks = a
+    let seen = Set(events.map(\.authorDeviceId) + peers.map(\.deviceId))
+    knownDevices = seen.filter { $0 != deviceId && !$0.hasPrefix("seed-") }.sorted()
     blobs = Set(await store.listBlobs().map(\.hash))
     await autoAckIfScripted()
   }
@@ -339,6 +366,7 @@ final class FieldModel {
   private func retryLoop() async {
     while true {
       try? await Task.sleep(for: .seconds(10))
+      clock = Date()
       let now = FieldAI.availability()
       if now != modelAvailability {
         modelAvailability = now
@@ -382,6 +410,7 @@ final class FieldModel {
     }
     aiState = [:]
     makeNode()
+    loadChatReadAt()
     await refresh()
     connectRadio()
     say("Joined demo run \(run)")
@@ -392,6 +421,88 @@ final class FieldModel {
     try? FileStore.wipe(directory: journalDirectory)
     aiState = [:]
     await start()
+  }
+
+  // MARK: chat
+
+  /// Pre-send check for a chat message: the same on-device check as reports (Apple's on-device
+  /// model when available, else rules only; never the cloud), with no nearby reports.
+  func checkMessage(_ text: String) async -> PreSendResult {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return rulesOnlyPreSend("") }
+    let started = Date()
+    let (r, modelError) = await FieldAI.preSendCheck(note: trimmed, nearby: [])
+    if let modelError { say("Message check: on-device model failed (\(modelError)); rules only") }
+    let by = r.checkedBy == .model ? "on this iPhone (Apple on-device model)" : "by rules only"
+    let ms = Int(Date().timeIntervalSince(started) * 1000)
+    let found = r.personal.map { p in "personal details (\(p.kinds.map { $0.rawValue.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")))" }
+    say("Message check \(by) in \(ms) ms: \(found ?? "nothing found")")
+    return r
+  }
+
+  /// Journal a chat message. It travels the mesh like a report: signed, relayed hop by hop and
+  /// uploaded by a gateway (person-related ones stay off the cloud). `to` nil = everyone.
+  /// Addressed, not private: every device that relays it can read it.
+  func postMessage(text: String, to: String?, photo: Data?, personRelated: Bool, replyTo: String?) async {
+    let trimmed = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+    guard !trimmed.isEmpty || photo != nil else { return }
+    do {
+      var evidence: [JSONValue] = []
+      if let photo {
+        let meta = try await node.addBlob(mime: "image/jpeg", data: photo)
+        evidence.append(.string(meta.hash))
+      }
+      // The phone's (simulated) location, as for reports.
+      let (lat, lon) = newReportLocation()
+      var payload: [String: JSONValue] = [
+        "messageId": .string("msg-" + String(ulid().suffix(10)).lowercased()),
+        "to": .string(to ?? "all"),
+        "text": .string(trimmed),
+        "privacyClass": .string(personRelated ? "person_related" : "general"),
+        "location": ["latE7": .int(Int64(lat * 1e7)), "lonE7": .int(Int64(lon * 1e7)), "accuracyM": 15, "simulated": true],
+        "evidenceHashes": .array(evidence),
+      ]
+      if let replyTo { payload["replyTo"] = .string(replyTo) }
+      try await node.append("message.posted", payload)
+      say("Message to \(to ?? "everyone") saved; it travels the mesh like a report")
+      await refresh()
+    } catch {
+      say("Could not send the message: \(error.localizedDescription)")
+    }
+  }
+
+  private var chatReadKey: String { "chatReadAt.\(incidentId)" }
+
+  private func loadChatReadAt() {
+    chatReadAt = UserDefaults.standard.string(forKey: chatReadKey) ?? ""
+  }
+
+  func markChatRead() {
+    chatReadAt = isoTimestamp(Date())
+    UserDefaults.standard.set(chatReadAt, forKey: chatReadKey)
+  }
+
+  var unreadCount: Int { unreadMessages(view, deviceId: deviceId, readAt: chatReadAt) }
+
+  var activeBroadcastList: [FieldBroadcast] { activeBroadcasts(view, now: clock) }
+
+  /// "What did I miss" since the last look (or the last hour): shown only, never journaled.
+  /// Marks the chat read when it succeeds.
+  func catchUp() async throws -> CatchUpResult {
+    let since = chatReadAt.isEmpty ? isoTimestamp(Date().addingTimeInterval(-3600)) : chatReadAt
+    let input = catchUpInput(
+      messages: Array(view.messages.values), broadcasts: Array(view.broadcasts.values), since: since, stationId: deviceId, now: Date())
+    let r = try await FieldAI.catchUp(input, uplink: uplink)
+    say("Chat catch-up over \(r.items.count) items \(r.route == "ON_DEVICE" ? "on this phone" : "in the cloud") in \(r.latencyMs) ms")
+    markChatRead()
+    return r
+  }
+
+  func messageDelivery(_ m: FieldMessage) -> String {
+    if view.cloudAccepted.contains(m.eventId) { return "IN THE CLOUD" }
+    guard m.authorDeviceId == deviceId else { return "RECEIVED OVER THE MESH" }
+    let n = acks[m.eventId]?.count ?? 0
+    return n > 0 ? "HELD BY \(n) PEER\(n > 1 ? "S" : "")" : "THIS PHONE ONLY"
   }
 
   // MARK: read helpers

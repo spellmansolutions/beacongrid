@@ -298,3 +298,71 @@ extension FieldAI {
     return try validated(try await session.respond(to: prompt, generating: TaskBriefOut.self).content, route: "IN_CLOUD")
   }
 }
+
+// MARK: chat catch-up (BeaconGridKit/ChatAI.swift holds the contract)
+
+/// Catch-up output (catchUpJsonSchema).
+@Generable
+struct CatchUpOut {
+  @Guide(description: "Up to 3 points, most important first", .maximumCount(CatchUp.maxPoints))
+  var points: [CatchUpPointOut]
+  @Guide(description: "One short line naming what someone is waiting on an answer for. Empty if nothing. At most 140 characters.")
+  var needsReply: String
+}
+
+@Generable
+struct CatchUpPointOut {
+  @Guide(description: "At most 140 characters. No names of members of the public, addresses, coordinates, phone numbers or counts of people.")
+  var text: String
+  @Guide(description: "The number of the item this point comes from", .range(1...CatchUp.maxItems))
+  var item: Int
+}
+
+struct CatchUpResult {
+  var answer: CatchUpAnswer
+  var items: [CatchUpItem]
+  var route: String  // ON_DEVICE | IN_CLOUD
+  var model: String
+  var latencyMs: Int
+}
+
+enum CatchUpError: Error, LocalizedError {
+  case nothingNew, nothingUsable, noRoute
+  var errorDescription: String? {
+    switch self {
+    case .nothingNew: "Nothing new since your last look."
+    case .nothingUsable: "The model gave no summary grounded in the messages, so nothing is shown. Try again."
+    case .noRoute: "No on-device model and no uplink to a cloud model, so no catch-up. Read the messages below."
+    }
+  }
+}
+
+extension FieldAI {
+  /// "What did I miss": on this phone if it has a model; else the cloud (person-related messages
+  /// are only counted in the prompt) when there is an uplink and Firebase is configured; else no route.
+  static func catchUp(_ input: CatchUpInput, uplink: Bool) async throws -> CatchUpResult {
+    guard !input.items.isEmpty else { throw CatchUpError.nothingNew }
+    let prompt = catchUpPrompt(input, guided: true)
+    let started = Date()
+    func validated(_ o: CatchUpOut, route: String, model: String) throws -> CatchUpResult {
+      let answer = CatchUpAnswer(points: o.points.map { CatchUpPoint(text: $0.text, item: $0.item) }, needsReply: o.needsReply)
+      guard let v = validateCatchUp(answer, itemCount: input.items.count) else { throw CatchUpError.nothingUsable }
+      return CatchUpResult(answer: v, items: input.items, route: route, model: model, latencyMs: Int(Date().timeIntervalSince(started) * 1000))
+    }
+    if availability().isAvailable {
+      do {
+        let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: checkInstructions)
+        return try validated(try await session.respond(to: prompt, generating: CatchUpOut.self).content, route: "ON_DEVICE", model: "apple-foundation-models")
+      } catch let e as CatchUpError {
+        throw e
+      } catch {
+        if !uplink || FirebaseApp.app() == nil { throw error }
+      }
+    }
+    guard uplink else { throw CatchUpError.noRoute }
+    guard FirebaseApp.app() != nil else { throw NoRoute.cloudNotConfigured }
+    let ai = FirebaseAI.firebaseAI(backend: .googleAI(), useLimitedUseAppCheckTokens: true)
+    let session = LanguageModelSession(model: ai.geminiLanguageModel(name: cloudModelName), instructions: checkInstructions)
+    return try validated(try await session.respond(to: prompt, generating: CatchUpOut.self).content, route: "IN_CLOUD", model: cloudModelName)
+  }
+}
