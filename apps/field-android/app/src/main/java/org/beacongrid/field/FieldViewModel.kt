@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -60,6 +61,8 @@ import org.beacongrid.mesh.Team
 import org.beacongrid.mesh.simDistance
 import org.beacongrid.mesh.simLocation
 import org.beacongrid.mesh.toJson
+import org.beacongrid.mesh.SOS_REASONS
+import org.beacongrid.mesh.SosView
 
 sealed interface AiState {
   data object Working : AiState
@@ -143,7 +146,23 @@ data class UiState(
   val sharing: Boolean = false,
   /** This device's position in RadioSim (metres, x east, y south); null until RadioSim sends one. */
   val simPosition: Pair<Double, Double>? = null,
+  /** The SOS whose optional details (reasons, note) the caller is being offered; null = none. */
+  val sosDetailsFor: String? = null,
 ) {
+  /** This phone's own call for help, while it is active. */
+  val mySos: SosView? get() = view.sos.values.filter { it.deviceId == deviceId && it.resolved == null }.maxByOrNull { it.at }
+  /** Other devices' active calls for help, newest first. */
+  val othersSos: List<SosView> get() = view.sos.values.filter { it.deviceId != deviceId && it.resolved == null }.sortedByDescending { it.at }
+  /** Where this phone's SOS has got to: from peer acks and cloud acceptance of the sos.raised event. */
+  fun sosDelivery(sos: SosView): String {
+    val n = acks[sos.eventId]?.size ?: 0
+    return when {
+      sos.eventId in view.cloudAccepted -> "In the cloud"
+      n > 0 -> "Held by $n peer${if (n > 1) "s" else ""}"
+      else -> "This phone only"
+    }
+  }
+
   /** The most recent roll call in this journal, if any. */
   val latestRollCall: RollCallView? get() = view.rollCalls.values.maxWithOrNull(compareBy({ it.at }, { it.eventId }))
   fun answered(rc: RollCallView): Boolean = deviceId in rc.answers
@@ -319,10 +338,12 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
           if (e.event.eventType == "task.created") say("New task approved by ${p["approvedBy"]?.string}")
           if (e.event.eventType == "message.posted") say("Message from ${e.event.authorDeviceId}")
           if (e.event.eventType == "device.named") say("${e.event.authorDeviceId} is now named \"${cleanDeviceName(p["name"]?.string)}\"")
+          if (e.event.eventType == "sos.raised") say("SOS from ${e.event.authorDeviceId}: needs help")
           if (e.event.eventType == "broadcast.issued") say("${if (p["priority"]?.string == "urgent") "Urgent broadcast" else "Broadcast"} from ${p["issuedBy"]?.string}")
         }
         refresh()
         if (from != null && e.event.eventType == "rollcall.requested" && e.event.authorDeviceId != deviceId) answerRollCall(e.event)
+        if (from != null && e.event.eventType == "sos.raised" && e.event.authorDeviceId != deviceId) alertSos(e.event)
       }
       is MeshEvent.Blob, is MeshEvent.Ack -> refresh()
       is MeshEvent.Peers -> _state.update { it.copy(peers = e.peers.filter { p -> p.compatible }) }
@@ -776,6 +797,118 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     connectRadio()
     say("Journal reset")
     maybeCheckIn()
+  }
+
+  // ---- calls for help (SOS) --------------------------------------------------------------
+
+  /** SOS ids this phone has already buzzed for; once each. */
+  private val buzzed = HashSet<String>()
+  private var raisingSos = false
+
+  /**
+   * Raise this phone's SOS now, with no questions asked: pressing the button is consent to send
+   * this phone's RadioSim position (even with routine sharing off) and its battery. Reasons and a
+   * note can follow as a message to everyone. [reasons] is only used by scripted runs.
+   */
+  fun raiseSos(reasons: List<String> = emptyList()) {
+    if (raisingSos || _state.value.mySos != null) return
+    raisingSos = true
+    viewModelScope.launch {
+      try {
+        ready.await()
+        val sosId = "sos-" + ulid().takeLast(10).lowercase()
+        val pos = _state.value.simPosition
+        val payload = linkedMapOf<String, Json>(
+          "sosId" to Json.of(sosId),
+          "reasons" to Json.strings(reasons.filter { it in SOS_REASONS }.distinct()),
+        )
+        if (pos != null) payload["location"] = simLocation(pos.first, pos.second).toJson()
+        battery()?.let { payload["battery"] = Json.of(it) }
+        withContext(Dispatchers.IO) { node.append("sos.raised", payload) }
+        say(if (pos != null) "SOS raised: your position went with it" else "SOS raised (no position yet from RadioSim)")
+        refresh()
+        _state.update { it.copy(sosDetailsFor = sosId) }
+      } finally {
+        raisingSos = false
+      }
+    }
+  }
+
+  /** Extra details for this phone's SOS go to everyone as a chat message that names the SOS. No pre-send check: it is an emergency. */
+  fun sendSosDetails(sosId: String, reasons: List<String>, note: String) {
+    _state.update { it.copy(sosDetailsFor = null) }
+    val r = reasons.filter { it in SOS_REASONS }
+    val n = note.trim().take(140)
+    if (r.isEmpty() && n.isEmpty()) return
+    viewModelScope.launch {
+      ready.await()
+      val (lat, lon) = here()
+      val text = "SOS update ($sosId): " + listOfNotNull(r.takeIf { it.isNotEmpty() }?.joinToString(", "), n.takeIf { it.isNotEmpty() }).joinToString(". ")
+      sealMessage(ChatDraft(text, null, false, null, null, lat, lon))
+      say("SOS details sent to everyone")
+    }
+  }
+
+  fun openSosDetails(sosId: String) = _state.update { it.copy(sosDetailsFor = sosId) }
+
+  fun dismissSosDetails() = _state.update { it.copy(sosDetailsFor = null) }
+
+  /** "I'm OK now": the caller resolves their own SOS. */
+  fun resolveMySos() {
+    val sos = _state.value.mySos ?: return
+    viewModelScope.launch {
+      ready.await()
+      withContext(Dispatchers.IO) { node.append("sos.resolved", mapOf("sosId" to Json.of(sos.sosId))) }
+      _state.update { it.copy(sosDetailsFor = null) }
+      say("SOS cancelled: you said you are OK")
+      refresh()
+    }
+  }
+
+  /** The name this phone acts under: its saved name, or its id when unnamed. */
+  private fun myName() = deviceName.ifEmpty { deviceId }
+
+  /** "I'm on my way": a named acknowledgement, once per device. */
+  fun acknowledgeSos(sos: SosView) {
+    if (sos.acks.any { it.deviceId == deviceId }) return
+    viewModelScope.launch {
+      ready.await()
+      withContext(Dispatchers.IO) { node.append("sos.acknowledged", mapOf("sosId" to Json.of(sos.sosId), "by" to Json.of(myName().take(60)))) }
+      say("Told ${sos.deviceId} you are on your way")
+      refresh()
+    }
+  }
+
+  /** "Help reached them": anyone may resolve another device's SOS by naming themselves. */
+  fun resolveOtherSos(sos: SosView) = viewModelScope.launch {
+    ready.await()
+    withContext(Dispatchers.IO) { node.append("sos.resolved", mapOf("sosId" to Json.of(sos.sosId), "by" to Json.of(myName().take(60)))) }
+    say("SOS from ${sos.deviceId} marked resolved: help reached them")
+    refresh()
+  }
+
+  /** A peer's SOS arrived: vibrate once (short pattern) while it is still active. */
+  private fun alertSos(e: EventEnvelope) {
+    val id = e.payload["sosId"]?.string ?: return
+    val active = _state.value.view.sos[id]?.resolved == null
+    if (!active || !buzzed.add(id)) return
+    runCatching {
+      val ctx = getApplication<Application>()
+      val vibrator = if (android.os.Build.VERSION.SDK_INT >= 31) {
+        ctx.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+      } else {
+        @Suppress("DEPRECATION") ctx.getSystemService(android.os.Vibrator::class.java)
+      }
+      vibrator?.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 250, 120, 250), -1))
+    }
+  }
+
+  /** Scripted runs (debug only): raise an SOS once the live run and this phone's position are known. */
+  fun scriptedSos(reasons: List<String>) = viewModelScope.launch {
+    ready.await()
+    if (withTimeoutOrNull(20_000) { runKnown.await() } == null) say("Scripted SOS: no run announced; raising in $incidentId")
+    if (withTimeoutOrNull(20_000) { state.first { it.simPosition != null } } == null) say("Scripted SOS: no position from RadioSim; raising without one")
+    raiseSos(reasons)
   }
 
   // ---- location sharing, check-ins and roll calls --------------------------------------

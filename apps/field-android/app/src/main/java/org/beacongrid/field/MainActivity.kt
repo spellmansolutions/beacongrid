@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
    *   adb shell am start -n org.beacongrid.field/.MainActivity --es automessage "'text'"   (one chat message to everyone, once the live run is known)
    *   adb shell am start -n org.beacongrid.field/.MainActivity --es devicename "'Sam · team B'"   (save and publish this phone's name)
    *   adb shell am start -n org.beacongrid.field/.MainActivity --ez share true   (turn location sharing on; false turns it off)
+   *   adb shell am start -n org.beacongrid.field/.MainActivity --es sos "injured,trapped"   (raise an SOS once the run and position are known; "" = no reasons)
    */
   private fun scriptedRun() {
     val x = intent ?: return
@@ -116,6 +117,7 @@ class MainActivity : ComponentActivity() {
     if (x.getBooleanExtra("autoack", false)) vm.autoAcknowledge = true
     x.getStringExtra("devicename")?.let { vm.setDeviceName(it) }
     if (x.hasExtra("share")) vm.setSharing(x.getBooleanExtra("share", false))
+    x.getStringExtra("sos")?.let { r -> vm.scriptedSos(r.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }) }
     // The pre-send check runs as usual; with nobody to tap, a redaction is applied if one is offered.
     x.getStringExtra("automessage")?.takeIf { it.isNotBlank() }?.let { vm.scriptedMessage(it) }
     val note = x.getStringExtra("autoreport") ?: return
@@ -151,10 +153,12 @@ fun FieldScreen(vm: FieldViewModel) {
   Scaffold(
     containerColor = l.ground,
     contentColor = l.ink,
-    topBar = { LedgerHeader(listOf("New report", "My reports", "Tasks", "Team chat", "Status")[tab], s) },
+    topBar = { LedgerHeader(listOf("New report", "My reports", "Tasks", "Team chat", "Status")[tab], s, onRaiseSos = { vm.raiseSos() }) },
     bottomBar = { LedgerTabBar(tab, tabs) { tab = it } },
   ) { pad ->
     Column(Modifier.padding(pad).fillMaxSize()) {
+      // Calls for help first, on every tab.
+      SosStrips(vm, s, now)
       UrgentBroadcastStrip(broadcasts.filter { it.priority == "urgent" }, onOpen = { tab = CHAT_TAB })
       when (tab) {
         0 -> CaptureTab(vm, s)
@@ -169,19 +173,23 @@ fun FieldScreen(vm: FieldViewModel) {
 
 /** Header: bold caps title on the left, device id on the right, the status strip, then a 2 dp ink rule. */
 @Composable
-private fun LedgerHeader(title: String, s: UiState) {
+private fun LedgerHeader(title: String, s: UiState, onRaiseSos: () -> Unit) {
   val l = Ledger.colors
   Column(Modifier.fillMaxWidth().background(l.ground).windowInsetsPadding(WindowInsets.statusBars)) {
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title.uppercase(), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = l.ink)
-        if (s.deviceId.isNotBlank()) {
-          val name = s.view.deviceNames[s.deviceId]?.name
-          MonoText(
-            if (name != null) "$name · ${s.deviceId}" else s.deviceId, caps = false,
-            modifier = Modifier.semantics { contentDescription = if (name != null) "$name, device ${s.deviceId}" else "Device ${s.deviceId}" },
-          )
+      Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(title.uppercase(), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = l.ink)
+          if (s.deviceId.isNotBlank()) {
+            val name = s.view.deviceNames[s.deviceId]?.name
+            MonoText(
+              if (name != null) "$name · ${s.deviceId}" else s.deviceId, caps = false,
+              modifier = Modifier.semantics { contentDescription = if (name != null) "$name, device ${s.deviceId}" else "Device ${s.deviceId}" },
+            )
+          }
         }
+        // On every tab; hidden while this phone's own SOS is active (its strip takes over).
+        if (s.mySos == null) NeedHelpButton(onRaise = onRaiseSos)
       }
       StatusStrip(s)
       // Shown on every tab while this phone's position goes to the team.

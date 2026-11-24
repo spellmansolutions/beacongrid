@@ -91,7 +91,8 @@ internal fun projectTeam(sorted: List<EventEnvelope>): Pair<Map<String, TeamMemb
     val m = team.getOrPut(e.authorDeviceId) { MemberBuilder(e.authorDeviceId, e.recordedAt) }
     if (e.recordedAt > m.lastEventAt) m.lastEventAt = e.recordedAt
     val source = when (e.eventType) {
-      "device.checkin" -> "checkin"
+      // A call for help carries the caller's position like a check-in.
+      "device.checkin", "sos.raised" -> "checkin"
       "observation.created" -> "report"
       "message.posted" -> "message"
       else -> continue
@@ -99,7 +100,8 @@ internal fun projectTeam(sorted: List<EventEnvelope>): Pair<Map<String, TeamMemb
     // Person-related reports carry where the person is, not where the responder is.
     if (source == "report" && p["privacyClass"]?.string == "person_related") continue
     val loc = locationOf(p["location"])
-    if (source == "checkin") {
+    // Only a routine check-in changes the sharing flag: pressing SOS is not opting in.
+    if (e.eventType == "device.checkin") {
       m.sharing = loc != null
       val b = p["battery"]?.number
       if (b != null && b >= 0 && b <= 100) m.battery = Math.round(b)

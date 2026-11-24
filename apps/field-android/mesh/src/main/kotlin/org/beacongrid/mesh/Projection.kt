@@ -114,6 +114,8 @@ data class IncidentView(
   /** Every device heard from (seed authors excluded): last event, last known position. */
   val team: Map<String, TeamMemberView> = emptyMap(),
   val rollCalls: Map<String, RollCallView> = emptyMap(),
+  /** Calls for help, active and resolved. */
+  val sos: Map<String, SosView> = emptyMap(),
 )
 
 data class DeviceName(val name: String, val at: String)
@@ -237,7 +239,7 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
     }
   }
   val (team, rollCalls) = projectTeam(sorted)
-  return IncidentView(obs.mapValues { (_, o) -> o.copy(cloudAccepted = o.createdEventId in accepted) }, tasks, accepted, messages, broadcasts, names, team, rollCalls)
+  return IncidentView(obs.mapValues { (_, o) -> o.copy(cloudAccepted = o.createdEventId in accepted) }, tasks, accepted, messages, broadcasts, names, team, rollCalls, projectSos(sorted))
 }
 
 enum class DeliveryState(val label: String) { LOCAL_ONLY("Only on this phone"), PEER_RECEIVED("Reached a peer"), CLOUD_ACCEPTED("Safe in the cloud") }

@@ -199,7 +199,8 @@ class MeshNode(
   }
 
   private fun sendEvents(peer: PeerState, events: List<EventEnvelope>) {
-    events.chunked(batchSize).forEach { batch ->
+    // A call for help jumps the queue: SOS events go in the first batch, whatever the backlog.
+    events.sortedByDescending { isUrgent(it) }.chunked(batchSize).forEach { batch ->
       peer.knownEvents += batch.map { it.eventId }
       peer.link.send(WireMessage.Events(batch))
     }
