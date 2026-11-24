@@ -22,6 +22,9 @@ public enum MeshEvent: Sendable {
   case rejected(reason: String, from: String)
 }
 
+/// Events that travel ahead of everything else when a link opens.
+public func isUrgent(_ e: EventEnvelope) -> Bool { e.eventType.hasPrefix("sos.") }
+
 /// One device's view of RescueMesh, a port of packages/mesh-core/src/node.ts: an append-only
 /// journal of immutable events plus store-and-forward sync with whichever peers are reachable.
 /// The journal is a grow-only set keyed by eventId, so sync is idempotent and order-free.
@@ -235,6 +238,9 @@ public actor MeshNode {
 
   private func sendEvents(_ peerId: String, _ events: [EventEnvelope]) {
     guard !events.isEmpty, let link = peers[peerId]?.link else { return }
+    // A call for help jumps the queue: SOS events go in the first batch, whatever the backlog
+    // (a stable partition, so everything else keeps its order).
+    let events = events.filter(isUrgent) + events.filter { !isUrgent($0) }
     for start in stride(from: 0, to: events.count, by: batchSize) {
       let batch = Array(events[start..<min(start + batchSize, events.count)])
       peers[peerId]?.knownEvents.formUnion(batch.map(\.eventId))

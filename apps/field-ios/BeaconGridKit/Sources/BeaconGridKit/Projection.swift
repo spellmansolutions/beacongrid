@@ -208,6 +208,8 @@ public struct IncidentView: Sendable, Equatable {
   /// Every device heard from (seed authors excluded): last event, last known position.
   public var team: [String: TeamMember] = [:]
   public var rollCalls: [String: RollCall] = [:]
+  /// Calls for help, active and resolved.
+  public var sos: [String: SosView] = [:]
   public var cloudAccepted: Set<String> = []
   public init() {}
 }
@@ -319,6 +321,7 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
     default: break
     }
   }
+  projectSos(sorted, into: &v)
   projectTeam(sorted, into: &v)
   for id in v.observations.keys { v.observations[id]!.cloudAccepted = v.cloudAccepted.contains(v.observations[id]!.createdEventId) }
   return v

@@ -128,23 +128,41 @@ struct LedgerHeader<Strip: View>: View {
   var trailing: String?
   @ViewBuilder var strip: Strip
 
+  private var titleText: some View {
+    Text(title.uppercased())
+      .font(Ledger.heading)
+      .foregroundStyle(Ledger.ink)
+      .accessibilityLabel(title)
+      .accessibilityAddTraits(.isHeader)
+  }
+
+  private func trailingText(_ t: String) -> some View {
+    Text(t).font(Ledger.mono).foregroundStyle(Ledger.muted).lineLimit(1)
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      HStack(alignment: .firstTextBaseline) {
-        Text(title.uppercased())
-          .font(Ledger.heading)
-          .foregroundStyle(Ledger.ink)
-          .accessibilityLabel(title)
-          .accessibilityAddTraits(.isHeader)
-        Spacer(minLength: 8)
-        if let trailing {
-          Text(trailing).font(Ledger.mono).foregroundStyle(Ledger.muted).lineLimit(1)
+      // The NEED HELP button sits on every screen's title row; the id moves under it when tight.
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .center) {
+          titleText
+          Spacer(minLength: 8)
+          if let trailing { trailingText(trailing) }
+          NeedHelpButton()
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(alignment: .center) {
+            titleText
+            Spacer(minLength: 8)
+            NeedHelpButton()
+          }
+          if let trailing { trailingText(trailing) }
         }
       }
       strip
     }
     .padding(.horizontal, Ledger.pad)
-    .padding(.top, 12)
+    .padding(.top, 8)
     .padding(.bottom, 12)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Ledger.ground)

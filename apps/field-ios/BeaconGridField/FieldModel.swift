@@ -81,6 +81,12 @@ final class FieldModel {
   private var switching = false
   /// Roll calls being answered right now, so one is never answered twice.
   private var answeringRollCalls: Set<String> = []
+  /// Other devices' calls for help this phone has already buzzed for.
+  private var alertedSos: Set<String> = []
+  /// True while an SOS is being journaled, so a second press cannot raise a second one.
+  private var raisingSos = false
+  /// Open after this phone raises an SOS: optional reasons and a short note for the team.
+  var sosDetailsOpen = false
 
   init() {
     let defaults = UserDefaults.standard
@@ -173,6 +179,14 @@ final class FieldModel {
         await postMessage(text: send, to: nil, photo: nil, personRelated: false, replyTo: nil)
       }
       autoAcknowledge = env["BEACONGRID_AUTOACK"] == "1"
+      // Scripted runs: call for help once the run and this phone's position are known.
+      if let list = env["BEACONGRID_SOS"], !autoSosRaised {
+        autoSosRaised = true
+        for _ in 0..<40 where !runKnown { try? await Task.sleep(for: .milliseconds(250)) }
+        for _ in 0..<40 where simPosition == nil { try? await Task.sleep(for: .milliseconds(250)) }
+        let reasons = list.split(separator: ",").compactMap { SosReason(rawValue: $0.trimmingCharacters(in: .whitespaces).lowercased()) }
+        await raiseSos(reasons: reasons, openDetails: false)
+      }
       // Scripted runs: brief the first task once one arrives, and write the result where a
       // script can read it (Documents/autobrief.txt in the app container).
       if env["BEACONGRID_AUTOBRIEF"] == "1" {
@@ -198,6 +212,7 @@ final class FieldModel {
   #if DEBUG
     /// Scripted runs: acknowledge tasks for this device as they arrive.
     private var autoAcknowledge = false
+    private var autoSosRaised = false
   #endif
 
   private func autoAckIfScripted() async {
@@ -263,6 +278,9 @@ final class FieldModel {
         if env.eventType == "rollcall.requested", env.authorDeviceId != deviceId, let id = env.payload["rollCallId"]?.string {
           Task { await answerRollCall(id) }
         }
+        if env.eventType == "sos.raised", env.authorDeviceId != deviceId {
+          say("SOS: \(label(env.authorDeviceId)) needs help")
+        }
         if env.eventType == "broadcast.issued" {
           say("\(env.payload["priority"]?.string == "urgent" ? "Urgent broadcast" : "Broadcast") from \(env.payload["issuedBy"]?.string ?? "?")")
         }
@@ -295,6 +313,7 @@ final class FieldModel {
     let seen = Set(events.map(\.authorDeviceId) + peers.map(\.deviceId))
     knownDevices = seen.filter { $0 != deviceId && !$0.hasPrefix("seed-") }.sorted()
     blobs = Set(await store.listBlobs().map(\.hash))
+    alertNewSos()
     await autoAckIfScripted()
   }
 
@@ -581,6 +600,108 @@ final class FieldModel {
   }
 
   var latestRollCallView: RollCall? { latestRollCall(view) }
+
+  // MARK: calls for help (SOS)
+
+  /// This phone's unresolved call for help, if any.
+  var mySos: SosView? { view.activeSos.first { $0.deviceId == deviceId } }
+
+  /// Other devices' unresolved calls for help, newest first.
+  var othersSos: [SosView] { view.activeSos.filter { $0.deviceId != deviceId } }
+
+  /// The name a helper signs with: the saved name, else this phone's id.
+  var signingName: String { deviceName.isEmpty ? deviceId : deviceName }
+
+  /// Call for help. Pressing the button is consent: the SOS carries this phone's RadioSim position
+  /// even while routine sharing is off (without turning sharing on). Never raises a second one.
+  func raiseSos(reasons: [SosReason] = [], openDetails: Bool = true) async {
+    guard node != nil, mySos == nil, !raisingSos else {
+      if openDetails { sosDetailsOpen = true }
+      return
+    }
+    raisingSos = true
+    defer { raisingSos = false }
+    var payload: [String: JSONValue] = [
+      "sosId": .string("sos-" + String(ulid().suffix(10)).lowercased()),
+      "reasons": .array(reasons.map { .string($0.rawValue) }),
+    ]
+    if let loc = currentLocation { payload["location"] = loc.json }
+    if let b = batteryPercent { payload["battery"] = .int(Int64(b)) }
+    do {
+      try await node.append("sos.raised", payload)
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      say("SOS raised: your call for help goes ahead of everything else on the mesh" + (currentLocation == nil ? " (position unknown)" : " with your position"))
+      await refresh()
+      if openDetails { sosDetailsOpen = true }
+    } catch {
+      say("Could not raise the SOS: \(error.localizedDescription)")
+    }
+  }
+
+  /// Optional details after the SOS: a message to everyone that mentions it (not a second SOS).
+  func sendSosDetails(reasons: [SosReason], note: String) async {
+    let trimmed = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
+    guard !reasons.isEmpty || !trimmed.isEmpty else { return }
+    var parts: [String] = []
+    if !reasons.isEmpty { parts.append(reasons.map(\.rawValue).joined(separator: ", ")) }
+    if !trimmed.isEmpty { parts.append(trimmed) }
+    await postMessage(text: "SOS: I need help. " + parts.joined(separator: ". "), to: nil, photo: nil, personRelated: false, replyTo: nil)
+  }
+
+  /// "I'm on my way": at most one per device, signed with this phone's name.
+  func acknowledgeSos(_ s: SosView) async {
+    guard !hasAcknowledged(s) else { return }
+    do {
+      try await node.append("sos.acknowledged", ["sosId": .string(s.sosId), "by": .string(signingName)])
+      say("Told \(label(s.deviceId)) you are on your way")
+      await refresh()
+    } catch {
+      say("Could not acknowledge the SOS: \(error.localizedDescription)")
+    }
+  }
+
+  func hasAcknowledged(_ s: SosView) -> Bool { s.acks.contains { $0.deviceId == deviceId } }
+
+  /// The caller's "I'm OK now", or a named helper's "Help reached them".
+  func resolveSos(_ s: SosView) async {
+    var payload: [String: JSONValue] = ["sosId": .string(s.sosId)]
+    if s.deviceId != deviceId { payload["by"] = .string(signingName) }
+    do {
+      try await node.append("sos.resolved", payload)
+      say(s.deviceId == deviceId ? "SOS closed: you are OK" : "SOS closed: help reached \(label(s.deviceId))")
+      await refresh()
+    } catch {
+      say("Could not close the SOS: \(error.localizedDescription)")
+    }
+  }
+
+  /// Where this phone's SOS has got to: THIS PHONE ONLY, HELD BY N PEERS or IN THE CLOUD.
+  func sosDelivery(_ s: SosView) -> String {
+    if view.cloudAccepted.contains(s.eventId) { return "IN THE CLOUD" }
+    let n = acks[s.eventId]?.count ?? 0
+    return n > 0 ? "HELD BY \(n) PEER\(n > 1 ? "S" : "")" : "THIS PHONE ONLY"
+  }
+
+  /// "120 m NE" from this phone to the caller, or "position unknown".
+  func sosDirection(_ s: SosView) -> String {
+    guard let here = currentLocation, let there = s.location else { return "position unknown" }
+    return distanceAndDirection(from: here, to: there)
+  }
+
+  /// Whole minutes since the SOS (on this phone's clock, ticking every 10 s).
+  func sosMinutesAgo(_ s: SosView) -> Int {
+    guard let at = parseTimestamp(s.at) else { return 0 }
+    return max(0, Int(clock.timeIntervalSince(at) / 60))
+  }
+
+  /// A haptic (and a VoiceOver announcement) the first time another device's call for help shows.
+  private func alertNewSos() {
+    let fresh = othersSos.filter { !alertedSos.contains($0.sosId) }
+    guard !fresh.isEmpty else { return }
+    alertedSos.formUnion(fresh.map(\.sosId))
+    UINotificationFeedbackGenerator().notificationOccurred(.error)
+    UIAccessibility.post(notification: .announcement, argument: "SOS. \(label(fresh[0].deviceId)) needs help, \(sosDirection(fresh[0]))")
+  }
 
   // MARK: chat
 

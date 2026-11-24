@@ -95,7 +95,7 @@ func projectTeam(_ sorted: [EventEnvelope], into v: inout IncidentView) {
     defer { v.team[e.authorDeviceId] = m }
     let source: TeamMember.Source? =
       switch e.eventType {
-      case "device.checkin": .checkin
+      case "device.checkin", "sos.raised": .checkin
       case "observation.created": .report
       case "message.posted": .message
       default: nil
@@ -104,7 +104,7 @@ func projectTeam(_ sorted: [EventEnvelope], into v: inout IncidentView) {
     // Person-related reports carry where the person is, not where the responder is.
     if source == .report && p["privacyClass"]?.string == "person_related" { continue }
     let loc = MessageLocation(p["location"])
-    if source == .checkin {
+    if e.eventType == "device.checkin" {
       m.sharing = loc != nil
       let battery: Double? =
         switch p["battery"] {
@@ -124,4 +124,17 @@ func projectTeam(_ sorted: [EventEnvelope], into v: inout IncidentView) {
 /// The most recent roll call (by time, then id), if any.
 public func latestRollCall(_ view: IncidentView) -> RollCall? {
   view.rollCalls.values.max { ($0.at, $0.rollCallId) < ($1.at, $1.rollCallId) }
+}
+
+/// "120 m NE" from one point to another; "here" under 15 m, kilometres from 1000 m.
+/// Flat-earth approximation, fine at incident scale.
+public func distanceAndDirection(from: MessageLocation, to: MessageLocation) -> String {
+  let lat1 = Double(from.latE7) / 1e7
+  let north = (Double(to.latE7) / 1e7 - lat1) * 111_320
+  let east = (Double(to.lonE7 - from.lonE7) / 1e7) * 111_320 * cos(lat1 * .pi / 180)
+  let d = jsRound(hypot(north, east))
+  if d < 15 { return "here" }
+  let dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+  let dir = dirs[Int(jsRound((atan2(east, north) * 180 / .pi + 360) / 45)) % 8]
+  return d >= 1000 ? "\(String(format: "%.1f", Double(d) / 1000)) km \(dir)" : "\(d) m \(dir)"
 }

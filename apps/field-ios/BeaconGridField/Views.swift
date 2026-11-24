@@ -14,7 +14,10 @@ struct RootView: View {
   }()
 
   var body: some View {
+    @Bindable var model = model
     VStack(spacing: 0) {
+      // Calls for help (this phone's and others') stay on screen whatever the tab.
+      SosStrips()
       // While an urgent broadcast is active it stays on screen whatever the tab.
       UrgentBroadcastStrip { tab = "chat" }
       // While location sharing is on, say so on every tab.
@@ -31,6 +34,7 @@ struct RootView: View {
     }
     .background(Ledger.ground)
     .tint(Ledger.accent)
+    .sheet(isPresented: $model.sosDetailsOpen) { SosDetailsSheet() }
   }
 }
 
