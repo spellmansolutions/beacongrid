@@ -154,6 +154,20 @@ at least two real reports; invented citations are dropped. A named commander acc
 each lead and approves any task; tasks travel to the assigned field device over the mesh, and its
 acknowledgement comes back the same way.
 
+**Reports that disagree** (top of the Leads tab) come from a fixed rule, not AI, so they appear with
+no network: two reports within 150 m where one says the way is open and the other blocked (a
+person's confirmation counts first, else the photo tagger's suggestion; untagged notes and
+person-related reports never take part). Neither side is assumed right. The card says which came
+later only when the gap is at least 10 minutes ("may have been cleared since"), and offers a
+verification task that the commander approves. To stage one:
+
+```sh
+node tools/radiosim/src/field-sim.ts --id fs-a --photo fixtures/photos/road-blocked-mudslide.jpg \
+  --note "Mudslide across Elm" --lat 37.7790 --lon=-122.4170 --access blocked
+node tools/radiosim/src/field-sim.ts --id fs-b --photo fixtures/photos/street-flooded.jpg \
+  --note "Elm: cars getting through" --lat 37.77945 --lon=-122.4170 --access open
+```
+
 ```sh
 node tools/radiosim/src/field-sim.ts --id field-sim-8 --photo fixtures/photos/street-flooded.jpg \
   --note "Water still rising near the bridge" --confirm --stay 300   # stays on air to receive tasks

@@ -110,7 +110,7 @@ export function App({ node }: { node: CommandNode }) {
             {(
               [
                 ['obs', `Observations (${observations.length})`],
-                ['leads', `Leads (${snap.view.leads.size})`],
+                ['leads', `Leads (${snap.view.leads.size + snap.contradictions.length})`],
                 ['tasks', `Tasks (${snap.view.tasks.size})`],
                 ['brief', 'Briefing'],
               ] as const

@@ -5,7 +5,10 @@
  *
  *   node tools/radiosim/src/field-sim.ts --photo fixtures/photos/street-flooded.jpg \
  *        --note "Street flooded past the kerb" [--id field-sim-1] [--url ws://127.0.0.1:8787]
- *        [--wait 180] [--confirm] [--stay 120] [--unsigned]
+ *        [--wait 180] [--confirm] [--access open|partial|blocked] [--stay 120] [--unsigned]
+ *
+ * --access makes the responder correct the AI's access state when confirming (implies --confirm),
+ * for example to stage two nearby reports that disagree (S5).
  *
  * --stay keeps the device on air after its suggestion arrives, so it can receive and
  * acknowledge tasks (task.status) and hear that its records reached the cloud.
@@ -29,6 +32,7 @@ const { values: args } = parseArgs({
     incident: { type: 'string', default: '' },
     wait: { type: 'string', default: '180' },
     confirm: { type: 'boolean', default: false },
+    access: { type: 'string', default: '' },
     stay: { type: 'string', default: '0' },
     unsigned: { type: 'boolean', default: false },
     lat: { type: 'string', default: String(37.7749 + (Math.random() - 0.5) * 0.01) },
@@ -78,13 +82,14 @@ node.on('event', async (e, from) => {
   const out = e.payload.output as AiObservationOutput;
   log(`suggestion from ${e.authorDeviceId} via ${from}: ${e.payload.route} · ${out.category} · [${out.tags.join(', ')}] · access ${out.accessState}`);
   log(`summary: ${out.summary}`);
-  if (args.confirm) {
+  if (args.confirm || args.access) {
+    const accessState = args.access || out.accessState;
     await node.append('observation.confirmed', {
       observationId,
-      disposition: 'accepted',
-      confirmed: { category: out.category, tags: out.tags, accessState: out.accessState, summary: out.summary },
+      disposition: accessState === out.accessState ? 'accepted' : 'edited',
+      confirmed: { category: out.category, tags: out.tags, accessState, summary: out.summary },
     });
-    log('confirmed the suggestion as the responder');
+    log(accessState === out.accessState ? 'confirmed the suggestion as the responder' : `confirmed with access corrected to ${accessState}`);
   }
   const stay = Number(args.stay);
   if (stay > 0) {
@@ -92,7 +97,7 @@ node.on('event', async (e, from) => {
     log(`staying on air for ${stay}s to receive tasks`);
     setTimeout(() => finish(0), stay * 1000);
   } else {
-    setTimeout(() => finish(0), args.confirm ? 3000 : 1000);
+    setTimeout(() => finish(0), args.confirm || args.access ? 3000 : 1000);
   }
 });
 

@@ -14,6 +14,10 @@ import {
   type Provenance,
 } from "@beacongrid/mesh-core";
 import { deviceSigner } from "../journal/deviceKey.ts";
+import {
+  findContradictions,
+  type Contradiction,
+} from "../ai/contradictions.ts";
 import { connectRadioSim } from "@beacongrid/mesh-core/radiosim";
 import {
   brief,
@@ -85,6 +89,8 @@ export interface Snapshot {
   provenance: Map<string, { status: Provenance; keyId?: string }>;
   /** Short id of this station's own signing key, or null when it cannot sign. */
   ownKeyId: string | null;
+  /** Nearby reports that disagree on open vs blocked (S5). A rule, recomputed on every change. */
+  contradictions: Contradiction[];
   aiStatus: Map<string, AiStatus>;
   cloud: CloudState;
   correlating: boolean;
@@ -177,7 +183,7 @@ export class CommandNode {
   private snap: Snapshot;
   private store!: IdbStore;
   private signer: EventSigner | undefined;
-  /** Events already reported in the activity log as having doubtful authorship. */
+  /** Events with doubtful authorship, and contradiction groups, already reported in the activity log. */
   private flagged = new Set<string>();
   private node!: MeshNode;
   private radio: { close(): void } | null = null;
@@ -209,6 +215,7 @@ export class CommandNode {
       receivedAt: new Map(),
       provenance: new Map(),
       ownKeyId: null,
+      contradictions: [],
       aiStatus: new Map(),
       cloud: { kind: "off", reason: "starting" },
       correlating: false,
@@ -453,13 +460,24 @@ export class CommandNode {
     ]);
     const { provenance } = await authorKeys(events);
     const ownKeyId = this.signer ? await keyIdOf(this.signer.publicKey) : null;
+    const view = projectIncident(events);
+    const contradictions = findContradictions([...view.observations.values()]);
+    for (const c of contradictions) {
+      if (this.flagged.has(c.key)) continue;
+      this.flagged.add(c.key);
+      this.log(
+        "warn",
+        `Reports disagree on access within ${c.spanM} m: ${c.blocked.length} blocked, ${c.open.length} open (Leads tab)`,
+      );
+    }
     this.set({
       events,
-      view: projectIncident(events),
+      view,
       acks,
       blobs: new Set(blobs.map((b) => b.hash)),
       provenance,
       ownKeyId,
+      contradictions,
     });
     this.reportProvenance(provenance);
     this.gateway?.kick();
