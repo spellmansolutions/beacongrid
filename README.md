@@ -145,6 +145,25 @@ offline too. Person-related reports, and every AI answer, confirmation or photo 
 them, are never uploaded: they travel the mesh between field devices and the staging post only, and
 Command shows them as "on the mesh only".
 
+**Team chat and broadcasts** (Chat tab; on the phones too). A message goes to everyone or is
+addressed to one device, with an optional photo; a commander's broadcast (info or urgent, shown
+until it expires, named commander required) reaches every device and an urgent one shows as a
+banner on every screen. Both are journal events (`message.posted`, `broadcast.issued`), so they
+travel the mesh like reports: store-and-forward, signed, relayed hop by hop, acknowledged, and
+uploaded by a gateway; photos keep the three-hop budget. Addressed is not private: every device that
+relays a message can read it, and the app says so. Person-related messages stay off the cloud.
+Only a commander can upload a broadcast (Firestore rules). AI around chat: the same on-device
+pre-send check as reports (personal details, unusable photo); "File as a report" turns a message
+that describes the ground into a report, which the note tagger then structures; "What did I miss"
+summarises the chat since the last look, every point citing a message (on-device first; person-
+related messages only counted); and "Shorten for a phone screen" rewrites a broadcast to 140
+characters, discarded if it adds a number or place name that was not in the original.
+
+**Look.** All three apps use the Field Ledger theme ([spec](docs/design/ledger-theme.md)): ruled
+lines, square corners, monospace data and one orange accent, in light and dark (following the
+system; Command web also has a header toggle). IBM Plex is bundled with Command web; the phones use
+the system fonts.
+
 **Local AI at capture.** Every report entered on a phone or at Command gets one pre-send check
 before it is sealed, on-device only (checking a note for personal details by sending it away would
 defeat the point): personal details with a suggested redaction, an unusable photo (too dark,

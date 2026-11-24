@@ -19,6 +19,7 @@ struct BeaconGridFieldApp: App {
     if Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist") != nil {
       FirebaseApp.configure()
     }
+    Ledger.applyBarAppearance()
   }
 
   var body: some Scene {
