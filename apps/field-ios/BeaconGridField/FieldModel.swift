@@ -367,6 +367,15 @@ final class FieldModel {
   /// Journal first, then try to structure. A saved report is never lost to a model or network failure.
   /// `at` pins the simulated location (scripted takes); otherwise a random spot near the incident centre.
   func saveReport(note: String, personRelated: Bool, photo: Data?, at: (lat: Double, lon: Double)? = nil) async {
+    guard let id = await journalReport(note: note, personRelated: personRelated, photo: photo, at: at) else { return }
+    if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { await structure(id) }
+  }
+
+  /// Seal an observation.created in the journal; returns its id. A report-back carries the report it
+  /// follows up (`followsUp`) and the task (`taskId`).
+  private func journalReport(
+    note: String, personRelated: Bool, photo: Data?, at: (lat: Double, lon: Double)?, followsUp: String? = nil, taskId: String? = nil
+  ) async -> String? {
     let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
     var evidence: [JSONValue] = []
     do {
@@ -377,22 +386,50 @@ final class FieldModel {
       let observationId = "obs-" + String(ulid().suffix(10)).lowercased()
       // Demo location near the simulated incident centre; flagged as simulated everywhere.
       let (lat, lon) = at ?? newReportLocation()
-      try await node.append(
-        "observation.created",
-        [
-          "observationId": .string(observationId),
-          "kind": .string(photo == nil ? "note" : "photo"),
-          "humanStatement": .string(String(trimmed.prefix(280))),
-          "privacyClass": .string(personRelated ? "person_related" : "general"),
-          "location": ["latE7": .int(Int64(lat * 1e7)), "lonE7": .int(Int64(lon * 1e7)), "accuracyM": 15, "simulated": true],
-          "evidenceHashes": .array(evidence),
-        ])
+      var payload: [String: JSONValue] = [
+        "observationId": .string(observationId),
+        "kind": .string(photo == nil ? "note" : "photo"),
+        "humanStatement": .string(String(trimmed.prefix(280))),
+        "privacyClass": .string(personRelated ? "person_related" : "general"),
+        "location": ["latE7": .int(Int64(lat * 1e7)), "lonE7": .int(Int64(lon * 1e7)), "accuracyM": 15, "simulated": true],
+        "evidenceHashes": .array(evidence),
+      ]
+      if let followsUp { payload["followsUp"] = .string(followsUp) }
+      if let taskId { payload["taskId"] = .string(taskId) }
+      try await node.append("observation.created", payload)
       say(photo == nil ? "Note saved to the journal" : "Photo report saved; a peer with an image model can tag the photo")
       await refresh()
-      if !trimmed.isEmpty { await structure(observationId) }
+      return observationId
     } catch {
       say("Could not save: \(error.localizedDescription)")
+      return nil
     }
+  }
+
+  /// Report back on a task: a follow-up report linked to the task's first cited report, then
+  /// task.status done (or unable, when unreachable) with the outcome and the report's id.
+  func reportBack(
+    _ task: FieldTask, outcome: TaskOutcome, note: String, photo: Data?, personRelated: Bool, at: (lat: Double, lon: Double)
+  ) async {
+    let trimmed = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(280))
+    let statement = "Report-back (\(outcome.label))" + (trimmed.isEmpty ? "" : ": \(trimmed)")
+    guard
+      let obsId = await journalReport(
+        note: statement, personRelated: personRelated, photo: photo, at: at, followsUp: task.observationIds.first, taskId: task.taskId)
+    else { return }
+    do {
+      try await node.append(
+        "task.status",
+        [
+          "taskId": .string(task.taskId), "status": .string(outcome.taskStatus), "outcome": .string(outcome.rawValue),
+          "note": .string(trimmed), "reportObservationId": .string(obsId),
+        ])
+      say("Reported back on the task: \(outcome.label)")
+    } catch {
+      say("Could not update the task: \(error.localizedDescription)")
+    }
+    await refresh()
+    await structure(obsId)
   }
 
   func structure(_ observationId: String) async {
@@ -784,6 +821,114 @@ final class FieldModel {
     guard m.authorDeviceId == deviceId else { return "RECEIVED OVER THE MESH" }
     let n = acks[m.eventId]?.count ?? 0
     return n > 0 ? "HELD BY \(n) PEER\(n > 1 ? "S" : "")" : "THIS PHONE ONLY"
+  }
+
+  // MARK: comments
+
+  /// Journal a comment on a report, task, place note or SOS call. It travels the mesh like a
+  /// message; person-related ones stay off the cloud.
+  func addComment(_ type: CommentTargetType, _ targetId: String, text: String, photo: Data?, personRelated: Bool) async {
+    let trimmed = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+    guard !trimmed.isEmpty || photo != nil else { return }
+    do {
+      var evidence: [JSONValue] = []
+      if let photo {
+        let meta = try await node.addBlob(mime: "image/jpeg", data: photo)
+        evidence.append(.string(meta.hash))
+      }
+      var payload: [String: JSONValue] = [
+        "commentId": .string("cmt-" + String(ulid().suffix(10)).lowercased()),
+        "target": ["type": .string(type.rawValue), "id": .string(targetId)],
+        "text": .string(trimmed),
+        "privacyClass": .string(personRelated ? "person_related" : "general"),
+        "evidenceHashes": .array(evidence),
+      ]
+      if !deviceName.isEmpty { payload["authorLabel"] = .string(String(deviceName.prefix(40))) }
+      try await node.append("comment.added", payload)
+      say("Comment saved; it travels the mesh like a message")
+      await refresh()
+    } catch {
+      say("Could not save the comment: \(error.localizedDescription)")
+    }
+  }
+
+  func comments(_ type: CommentTargetType, _ id: String) -> [CommentView] { view.thread(type, id) }
+
+  // MARK: place notes
+
+  /// Place-note filters, saved on this phone (UserDefaults).
+  var placePriorities: Set<PlacePriority> = Set(
+    (UserDefaults.standard.stringArray(forKey: "places.priorities") ?? []).compactMap(PlacePriority.init(rawValue:)))
+  {
+    didSet { UserDefaults.standard.set(placePriorities.map(\.rawValue).sorted(), forKey: "places.priorities") }
+  }
+  var placeKinds: Set<PlaceKind> = Set((UserDefaults.standard.stringArray(forKey: "places.kinds") ?? []).compactMap(PlaceKind.init(rawValue:))) {
+    didSet { UserDefaults.standard.set(placeKinds.map(\.rawValue).sorted(), forKey: "places.kinds") }
+  }
+  /// Metres; 0 = any distance.
+  var placeMaxDistance: Int = UserDefaults.standard.integer(forKey: "places.maxDistanceM") {
+    didSet { UserDefaults.standard.set(placeMaxDistance, forKey: "places.maxDistanceM") }
+  }
+  var placeShowRetired: Bool = UserDefaults.standard.bool(forKey: "places.showRetired") {
+    didSet { UserDefaults.standard.set(placeShowRetired, forKey: "places.showRetired") }
+  }
+
+  /// Place notes through the shared filter, from this phone's RadioSim position.
+  var nearbyPlaces: [(place: PlaceView, distanceM: Int?)] {
+    filterPlaces(
+      view.places.values,
+      PlaceFilter(
+        priorities: PlacePriority.allCases.filter(placePriorities.contains), kinds: PlaceKind.allCases.filter(placeKinds.contains),
+        maxDistanceM: placeMaxDistance > 0 ? placeMaxDistance : nil, from: currentLocation, includeRetired: placeShowRetired))
+  }
+
+  /// Urgent notes still valid within 500 m of this phone (they add to the Tasks badge).
+  var urgentPlacesNearby: Int {
+    guard let here = currentLocation else { return 0 }
+    return filterPlaces(view.places.values, PlaceFilter(priorities: [.urgent], maxDistanceM: 500, from: here)).count
+  }
+
+  /// Pin a note at this phone's position. False when the position is not known.
+  @discardableResult
+  func pinPlace(kind: PlaceKind, priority: PlacePriority, title: String, text: String) async -> Bool {
+    let t = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+    guard let loc = currentLocation, !t.isEmpty, node != nil else { return false }
+    do {
+      try await node.append(
+        "place.pinned",
+        [
+          "placeId": .string("plc-" + String(ulid().suffix(10)).lowercased()), "kind": .string(kind.rawValue),
+          "priority": .string(priority.rawValue), "title": .string(t),
+          "text": .string(String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(280))), "location": loc.json,
+        ])
+      say("Note pinned here: \(t)")
+      await refresh()
+      return true
+    } catch {
+      say("Could not pin the note: \(error.localizedDescription)")
+      return false
+    }
+  }
+
+  /// "No longer valid", signed with this phone's name (or id).
+  func retirePlace(_ p: PlaceView) async {
+    do {
+      try await node.append("place.retired", ["placeId": .string(p.placeId), "by": .string(signingName)])
+      say("Marked no longer valid: \(p.title)")
+      await refresh()
+    } catch {
+      say("Could not update the note: \(error.localizedDescription)")
+    }
+  }
+
+  /// "12 min ago" on this phone's clock.
+  func ago(_ iso: String) -> String {
+    guard let at = parseTimestamp(iso) else { return "" }
+    let m = max(0, Int(clock.timeIntervalSince(at) / 60))
+    if m < 1 { return "just now" }
+    if m < 60 { return "\(m) min ago" }
+    let h = m / 60
+    return h < 48 ? "\(h) h ago" : "\(h / 24) d ago"
   }
 
   // MARK: read helpers

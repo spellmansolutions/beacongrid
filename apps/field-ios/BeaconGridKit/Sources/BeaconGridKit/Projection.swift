@@ -97,6 +97,11 @@ public struct FieldObservation: Sendable, Identifiable, Equatable {
   public var confirmed: Confirmed?
   public var cloudAccepted = false
   public var location: GeoPoint? = nil
+  /// Set on a report filed as a task's report-back: the report it follows up, and the task.
+  public var followsUp: String? = nil
+  public var taskId: String? = nil
+  /// Report-backs that follow this report up, oldest first.
+  public var followUpIds: [String] = []
 }
 
 public struct FieldTask: Sendable, Identifiable, Equatable {
@@ -110,6 +115,9 @@ public struct FieldTask: Sendable, Identifiable, Equatable {
   public var createdAt: String
   /// Reports the commander cited when approving the task.
   public var observationIds: [String] = []
+  public var kind: TaskKind = .check
+  /// The report-back, when the task is done or could not be done.
+  public var outcome: TaskReportBack? = nil
 }
 
 /// Where a message was sent from (as in observation.created's `location`).
@@ -210,6 +218,9 @@ public struct IncidentView: Sendable, Equatable {
   public var rollCalls: [String: RollCall] = [:]
   /// Calls for help, active and resolved.
   public var sos: [String: SosView] = [:]
+  /// Comment threads, keyed "<targetType>:<targetId>", oldest first.
+  public var comments: [String: [CommentView]] = [:]
+  public var places: [String: PlaceView] = [:]
   public var cloudAccepted: Set<String> = []
   public init() {}
 }
@@ -257,13 +268,15 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
         observationId: id, createdEventId: e.eventId, authorDeviceId: e.authorDeviceId, occurredAt: e.occurredAt,
         kind: p["kind"]?.string == "photo" ? "photo" : "note", humanStatement: p["humanStatement"]?.string ?? "",
         privacyClass: p["privacyClass"]?.string == "person_related" ? "person_related" : "general",
-        evidenceHashes: p["evidenceHashes"]?.stringArray ?? [], location: GeoPoint(p["location"]))
+        evidenceHashes: p["evidenceHashes"]?.stringArray ?? [], location: GeoPoint(p["location"]),
+        followsUp: nonEmpty(p["followsUp"]?.string), taskId: nonEmpty(p["taskId"]?.string))
     case "task.created":
       // A task without a named approver is ignored: AI can never dispatch.
       guard let id = p["taskId"]?.string, v.tasks[id] == nil, let by = p["approvedBy"]?.string, !by.isEmpty else { continue }
       v.tasks[id] = FieldTask(
         taskId: id, eventId: e.eventId, description: p["description"]?.string ?? "", assigneeDeviceId: p["assigneeDeviceId"]?.string,
-        approvedBy: by, status: "open", createdAt: e.occurredAt, observationIds: p["observationIds"]?.stringArray ?? [])
+        approvedBy: by, status: "open", createdAt: e.occurredAt, observationIds: p["observationIds"]?.stringArray ?? [],
+        kind: TaskKind(rawValue: p["kind"]?.string ?? "") ?? .check)
     case "sync.cloud_accepted":
       v.cloudAccepted.formUnion(p["eventIds"]?.stringArray ?? [])
     case "message.posted":
@@ -317,10 +330,17 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
         summary: c["summary"]?.string ?? "", disposition: d == "accepted" || d == "edited" ? d! : "manual", byDeviceId: e.authorDeviceId)
     case "task.status":
       let allowed: Set<String> = ["acknowledged", "in_progress", "done", "unable"]
-      if let id = p["taskId"]?.string, let s = p["status"]?.string, allowed.contains(s), v.tasks[id] != nil { v.tasks[id]!.status = s }
+      guard let id = p["taskId"]?.string, let s = p["status"]?.string, allowed.contains(s), v.tasks[id] != nil else { continue }
+      v.tasks[id]!.status = s
+      if s == "done" || s == "unable", let outcome = TaskOutcome(rawValue: p["outcome"]?.string ?? "") {
+        v.tasks[id]!.outcome = TaskReportBack(
+          outcome: outcome, note: String((p["note"]?.string ?? "").prefix(280)),
+          reportObservationId: nonEmpty(p["reportObservationId"]?.string), byDeviceId: e.authorDeviceId, at: e.occurredAt)
+      }
     default: break
     }
   }
+  projectCommentsAndPlaces(sorted, into: &v)
   projectSos(sorted, into: &v)
   projectTeam(sorted, into: &v)
   for id in v.observations.keys { v.observations[id]!.cloudAccepted = v.cloudAccepted.contains(v.observations[id]!.createdEventId) }

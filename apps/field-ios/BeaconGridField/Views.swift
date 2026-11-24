@@ -26,7 +26,8 @@ struct RootView: View {
         Tab("Report", systemImage: "square.and.pencil", value: "report") { NavigationStack { CaptureView() } }
         Tab("Journal", systemImage: "list.bullet.rectangle", value: "journal") { NavigationStack { JournalView() } }
         Tab("Tasks", systemImage: "checklist", value: "tasks") { NavigationStack { TasksView() } }
-          .badge(model.myTasks.filter { $0.status == "open" }.count)
+          // Open tasks, plus urgent place notes within 500 m.
+          .badge(model.myTasks.filter { $0.status == "open" }.count + model.urgentPlacesNearby)
         Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: "chat") { NavigationStack { ChatView() } }
           .badge(model.unreadCount)
         Tab("Status", systemImage: "antenna.radiowaves.left.and.right", value: "status") { NavigationStack { StatusView() } }
@@ -493,6 +494,24 @@ struct ReportDetail: View {
               }
             }
           }
+          if obs.followsUp != nil || !obs.followUpIds.isEmpty {
+            LedgerCard {
+              Text("REPORT-BACKS")
+            } content: {
+              if let f = obs.followsUp {
+                LedgerField("Follows up", value: model.view.observations[f].map { String($0.humanStatement.prefix(60)) } ?? f)
+              }
+              ForEach(obs.followUpIds, id: \.self) { id in
+                LedgerRule()
+                LedgerField("Followed up", value: model.view.observations[id].map { String($0.humanStatement.prefix(60)) } ?? id)
+              }
+            }
+          }
+          LedgerCard {
+            Text("COMMENTS (\(model.comments(.observation, obs.observationId).count))")
+          } content: {
+            CommentThread(type: .observation, id: obs.observationId)
+          }
           if let c = obs.confirmed {
             LedgerCard {
               Text("CONFIRMED BY A PERSON")
@@ -613,28 +632,58 @@ struct TasksView: View {
       if model.myTasks.isEmpty {
         Text("No tasks. Tasks arrive over the mesh only after a named commander approves them.").foregroundStyle(Ledger.muted)
       }
-      ForEach(model.myTasks) { t in
-        VStack(alignment: .leading, spacing: 8) {
-          LedgerCard {
-            Text("TASK · \(t.status.replacingOccurrences(of: "_", with: " ").uppercased())")
-          } content: {
-            CardBody(spacing: 6) {
-              Text(t.description).font(.headline)
-              Text("Approved by \(t.approvedBy) · \(t.status.replacingOccurrences(of: "_", with: " "))")
-                .ledgerNote()
+      ForEach(model.myTasks) { t in TaskCard(task: t) }
+      PlacesSection().padding(.top, 8)
+    }
+  }
+}
+
+struct TaskCard: View {
+  @Environment(FieldModel.self) private var model
+  let task: FieldTask
+  @State private var reporting = false
+  @State private var commentsOpen = false
+
+  var body: some View {
+    let t = task
+    let status = t.status.replacingOccurrences(of: "_", with: " ")
+    VStack(alignment: .leading, spacing: 8) {
+      LedgerCard {
+        Text("TASK · \(t.kind.label.uppercased()) · \(status.uppercased())")
+      } content: {
+        CardBody(spacing: 6) {
+          LedgerBadge(text: t.kind.label, color: Ledger.ink, systemImage: "tag")
+          Text(t.description).font(.headline)
+          Text("Approved by \(t.approvedBy) · \(status)").ledgerNote()
+          if let o = t.outcome {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("REPORT-BACK: \(o.outcome.label.uppercased())").font(Ledger.label)
+              if !o.note.isEmpty { Text(o.note).font(.subheadline) }
+              Text("\(o.byDeviceId == model.deviceId ? "you" : model.label(o.byDeviceId)) · \(clockTime(o.at))")
+                .font(Ledger.mono).foregroundStyle(Ledger.muted)
             }
-          } actions: {
-            if t.status == "open" {
-              Button("Acknowledge") { Task { await model.setTask(t, status: "acknowledged") } }.buttonStyle(.ledgerCellStrong)
-            }
-            if t.status == "acknowledged" || t.status == "in_progress" {
-              Button("Done") { Task { await model.setTask(t, status: "done") } }.buttonStyle(.ledgerCellStrong)
-              Button("Unable") { Task { await model.setTask(t, status: "unable") } }.buttonStyle(.ledgerCell)
-            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Ledger.surface2)
+            .border(Ledger.rule, width: Ledger.hair)
+            .accessibilityElement(children: .combine)
           }
-          TaskBriefBox(task: t)
         }
+        if commentsOpen {
+          LedgerRule(color: Ledger.ink)
+          CommentThread(type: .task, id: t.taskId)
+        }
+      } actions: {
+        if t.status == "open" {
+          Button("Acknowledge") { Task { await model.setTask(t, status: "acknowledged") } }.buttonStyle(.ledgerCellStrong)
+        }
+        if (t.status == "open" || t.status == "acknowledged" || t.status == "in_progress") && !reporting {
+          Button("Report back") { reporting = true }.buttonStyle(t.status == "open" ? .ledgerCell : .ledgerCellStrong)
+        }
+        CommentsToggle(type: .task, id: t.taskId, open: $commentsOpen)
       }
+      if reporting { ReportBackForm(task: t) { reporting = false } }
+      TaskBriefBox(task: t)
     }
   }
 }
