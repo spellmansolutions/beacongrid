@@ -186,6 +186,22 @@ acknowledges it ("I'm on it", which travels back so the caller sees who is comin
 active calls for help, ahead of overdue responders. Test without phones:
 `node tools/radiosim/src/field-sim.ts --id fs-2 --photo fixtures/photos/street-flooded.jpg --sos injured --stay 600`.
 
+**Comments, report-backs and place notes.** Anyone (Command, HQ or the rescuer standing there)
+can comment on a report, task, place note, lead or call for help, with an optional photo
+(`comment.added`; same on-device pre-send check; person-related comments stay off the cloud).
+"Summarise this thread" gives the current state first, every point citing a comment. Tasks have a
+kind (check, clear route, deliver, cordon, search, escort, other), and finishing one is a
+**report-back**: an outcome (confirmed, cleared, worse, not found, unreachable, done), a note and a
+photo, filed as a follow-up report linked to the original; Command can apply it to the original
+with one press ("Apply to this report"), which also settles an open-or-blocked conflict, and the
+briefing includes what changed on the ground. **Place notes** (`place.pinned`) mark a hazard, a
+closed area, a resource, a meeting point, a landing zone or information, with a priority (urgent,
+high, normal); a named person or the author marks one "no longer valid". Every app filters them
+the same way (`filterPlaces`): by priority, kind, distance (100 m, 500 m, 1 km, any) and
+no-longer-valid, most important first, then nearest. Command pins by clicking the map, and its
+filters drive both the list and the map; the phones list notes nearest first with distance and
+direction, and pin a note where they stand.
+
 **Look.** All three apps use the Field Ledger theme ([spec](docs/design/ledger-theme.md)): ruled
 lines, square corners, monospace data and one orange accent, in light and dark (following the
 system; Command web also has a header toggle). IBM Plex is bundled with Command web; the phones use
