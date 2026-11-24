@@ -46,6 +46,11 @@ export interface ObservationView {
   /** True when a cloud second opinion differs from the on-device answer. Needs a human look. */
   aiDisagreement: boolean;
   cloudAccepted: boolean;
+  /** Set on a report filed as a task's report-back: the report it follows up, and the task. */
+  followsUp: string | null;
+  taskId: string | null;
+  /** Report-backs that follow this report up, oldest first. */
+  followUpIds: string[];
 }
 
 export interface LeadView {
@@ -63,6 +68,12 @@ export interface LeadView {
   dispositionBy: string | null;
 }
 
+export const TASK_KINDS = ['check', 'clear_route', 'deliver', 'cordon', 'search', 'escort', 'other'] as const;
+export type TaskKind = (typeof TASK_KINDS)[number];
+/** What a responder found when they did the task. */
+export const TASK_OUTCOMES = ['confirmed', 'cleared', 'worse', 'not_found', 'unreachable', 'done'] as const;
+export type TaskOutcome = (typeof TASK_OUTCOMES)[number];
+
 export interface TaskView {
   taskId: string;
   eventId: string;
@@ -73,6 +84,43 @@ export interface TaskView {
   approvedBy: string;
   status: 'open' | 'acknowledged' | 'in_progress' | 'done' | 'unable';
   createdAt: string;
+  kind: TaskKind;
+  /** The report-back, when the task is done or could not be done. */
+  outcome: { outcome: TaskOutcome; note: string; reportObservationId: string | null; byDeviceId: string; at: string } | null;
+}
+
+export type CommentTargetType = 'observation' | 'task' | 'place' | 'sos' | 'lead';
+
+export interface CommentView {
+  commentId: string;
+  eventId: string;
+  targetType: CommentTargetType;
+  targetId: string;
+  authorDeviceId: string;
+  authorLabel: string;
+  text: string;
+  evidenceHashes: string[];
+  privacyClass: 'general' | 'person_related';
+  at: string;
+}
+
+export const PLACE_KINDS = ['hazard', 'closed', 'resource', 'meeting_point', 'landing_zone', 'info'] as const;
+export type PlaceKind = (typeof PLACE_KINDS)[number];
+export const PLACE_PRIORITIES = ['urgent', 'high', 'normal'] as const;
+export type PlacePriority = (typeof PLACE_PRIORITIES)[number];
+
+/** A note pinned to a place by anyone: a hazard, a closed area, a water point, a meeting point. */
+export interface PlaceView {
+  placeId: string;
+  eventId: string;
+  authorDeviceId: string;
+  kind: PlaceKind;
+  priority: PlacePriority;
+  title: string;
+  text: string;
+  location: Location;
+  at: string;
+  retired: { by: string; deviceId: string; at: string; note: string } | null;
 }
 
 /** A chat message. `to` null = everyone on the incident. Every device relays and can read it: addressed, not private. */
@@ -114,6 +162,9 @@ export interface IncidentView {
   rollCalls: Map<string, RollCallView>;
   /** Calls for help, active and resolved. */
   sos: Map<string, SosView>;
+  /** Comment threads, keyed "<targetType>:<targetId>", oldest first. */
+  comments: Map<string, CommentView[]>;
+  places: Map<string, PlaceView>;
   /** Human-readable names devices gave themselves (device.named); the latest wins. */
   deviceNames: Map<string, { name: string; at: string }>;
   cloudAcceptedEventIds: Set<string>;
@@ -204,6 +255,8 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
     team: new Map(),
     rollCalls: new Map(),
     sos: new Map(),
+    comments: new Map(),
+    places: new Map(),
     cloudAcceptedEventIds: new Set(),
   };
   const sorted = [...events].sort(byTimeThenId);
@@ -230,6 +283,9 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
         confirmed: null,
         aiDisagreement: false,
         cloudAccepted: false,
+        followsUp: str(p.followsUp) || null,
+        taskId: str(p.taskId) || null,
+        followUpIds: [],
       });
     } else if (e.eventType === 'lead.proposed') {
       const id = str(p.leadId);
@@ -262,6 +318,8 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
         approvedBy: str(p.approvedBy),
         status: 'open',
         createdAt: e.occurredAt,
+        kind: (TASK_KINDS as readonly string[]).includes(str(p.kind)) ? (p.kind as TaskKind) : 'check',
+        outcome: null,
       });
     } else if (e.eventType === 'sync.cloud_accepted') {
       for (const id of strArr(p.eventIds)) view.cloudAcceptedEventIds.add(id);
@@ -351,7 +409,18 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
     } else if (e.eventType === 'task.status') {
       const task = view.tasks.get(str(p.taskId));
       const s = p.status;
-      if (task && (s === 'acknowledged' || s === 'in_progress' || s === 'done' || s === 'unable')) task.status = s;
+      if (task && (s === 'acknowledged' || s === 'in_progress' || s === 'done' || s === 'unable')) {
+        task.status = s;
+        if ((s === 'done' || s === 'unable') && (TASK_OUTCOMES as readonly string[]).includes(str(p.outcome))) {
+          task.outcome = {
+            outcome: p.outcome as TaskOutcome,
+            note: str(p.note).slice(0, 280),
+            reportObservationId: str(p.reportObservationId) || null,
+            byDeviceId: e.authorDeviceId,
+            at: e.occurredAt,
+          };
+        }
+      }
     }
   }
 
@@ -363,6 +432,66 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
       view.rollCalls.set(str(p.rollCallId), { rollCallId: str(p.rollCallId), eventId: e.eventId, issuedBy: str(p.issuedBy).slice(0, 60), at: e.occurredAt, answers: new Map() });
     }
   }
+  // Comments, place pins and retirements (a retirement needs a named person, or the pin's author).
+  const seenComments = new Set<string>();
+  for (const e of sorted) {
+    const p = e.payload;
+    if (e.eventType === 'comment.added') {
+      const id = str(p.commentId);
+      const t = p.target as Record<string, unknown> | undefined;
+      const targetType = str(t?.type) as CommentTargetType;
+      const targetId = str(t?.id);
+      const text = str(p.text).slice(0, 500);
+      if (!id || seenComments.has(id) || !['observation', 'task', 'place', 'sos', 'lead'].includes(targetType) || !targetId) continue;
+      if (!text && !strArr(p.evidenceHashes).length) continue;
+      seenComments.add(id);
+      const key = `${targetType}:${targetId}`;
+      const list = view.comments.get(key) ?? [];
+      list.push({
+        commentId: id,
+        eventId: e.eventId,
+        targetType,
+        targetId,
+        authorDeviceId: e.authorDeviceId,
+        authorLabel: str(p.authorLabel).slice(0, 40),
+        text,
+        evidenceHashes: strArr(p.evidenceHashes).slice(0, 1),
+        privacyClass: p.privacyClass === 'person_related' ? 'person_related' : 'general',
+        at: e.occurredAt,
+      });
+      view.comments.set(key, list);
+    } else if (e.eventType === 'place.pinned') {
+      const id = str(p.placeId);
+      const loc = locationOf(p.location);
+      const title = str(p.title).slice(0, 80);
+      if (!id || view.places.has(id) || !loc || !title) continue;
+      view.places.set(id, {
+        placeId: id,
+        eventId: e.eventId,
+        authorDeviceId: e.authorDeviceId,
+        kind: (PLACE_KINDS as readonly string[]).includes(str(p.kind)) ? (p.kind as PlaceKind) : 'info',
+        priority: (PLACE_PRIORITIES as readonly string[]).includes(str(p.priority)) ? (p.priority as PlacePriority) : 'normal',
+        title,
+        text: str(p.text).slice(0, 280),
+        location: loc,
+        at: e.occurredAt,
+        retired: null,
+      });
+    }
+  }
+  for (const e of sorted) {
+    if (e.eventType !== 'place.retired') continue;
+    const place = view.places.get(str(e.payload.placeId));
+    const by = str(e.payload.by).slice(0, 60);
+    if (place && !place.retired && (by || e.authorDeviceId === place.authorDeviceId)) {
+      place.retired = { by: by || 'its author', deviceId: e.authorDeviceId, at: e.occurredAt, note: str(e.payload.note).slice(0, 140) };
+    }
+  }
+  // Report-backs: link each follow-up to the report it follows.
+  for (const o of [...view.observations.values()].sort((a, b) => (a.occurredAt < b.occurredAt ? -1 : 1))) {
+    if (o.followsUp) view.observations.get(o.followsUp)?.followUpIds.push(o.observationId);
+  }
+
   // Calls for help. A resolution counts from the caller, or from anyone who names themselves.
   for (const e of sorted) {
     const p = e.payload;

@@ -31,6 +31,8 @@ import { BroadcastBanner, ChatPanel, unreadCount } from "./ui/ChatPanel.tsx";
 import { TeamPanel, rosterFor, useMinuteClock } from "./ui/TeamPanel.tsx";
 import { SosAlert, activeSos } from "./ui/SosAlert.tsx";
 import { deviceLabel } from "@beacongrid/mesh-core";
+import { PlacesPanel, placesShown } from "./ui/PlacesPanel.tsx";
+import type { PlaceFilter } from "@beacongrid/mesh-core";
 import { ActivityLog } from "./ui/ActivityLog.tsx";
 import { AddReport } from "./ui/AddReport.tsx";
 import { Inspector } from "./ui/Inspector.tsx";
@@ -130,10 +132,13 @@ export function App({ node }: { node: CommandNode }) {
   const [selectedId, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<
-    "obs" | "chat" | "leads" | "tasks" | "team" | "brief"
+    "obs" | "chat" | "leads" | "tasks" | "places" | "team" | "brief"
   >("obs");
 
   const now = useMinuteClock();
+  const [placeFilter, setPlaceFilter] = useState<PlaceFilter>({});
+  const [pinning, setPinning] = useState(false);
+  const [pinAt, setPinAt] = useState<{ lon: number; lat: number } | null>(null);
   const [focus, setFocus] = useState<{
     lon: number;
     lat: number;
@@ -250,6 +255,7 @@ export function App({ node }: { node: CommandNode }) {
                   `Leads (${snap.view.leads.size + snap.contradictions.length})`,
                 ],
                 ["tasks", `Tasks (${snap.view.tasks.size})`],
+                ["places", `Places (${placesShown(snap, placeFilter).length})`],
                 ["team", `Team${overdue ? ` (${overdue} overdue)` : ""}`],
                 ["brief", "Briefing"],
               ] as const
@@ -282,10 +288,24 @@ export function App({ node }: { node: CommandNode }) {
             )}
             {tab === "chat" && <ChatPanel snap={snap} node={node} />}
             {tab === "team" && <TeamPanel snap={snap} node={node} />}
+            {tab === "places" && (
+              <PlacesPanel
+                snap={snap}
+                node={node}
+                filter={placeFilter}
+                setFilter={setPlaceFilter}
+                pinAt={pinAt}
+                startPinning={() => setPinning(true)}
+                clearPin={() => {
+                  setPinAt(null);
+                  setPinning(false);
+                }}
+              />
+            )}
             {tab === "leads" && (
               <LeadsPanel snap={snap} node={node} onSelect={setSelected} />
             )}
-            {tab === "tasks" && <TasksPanel snap={snap} />}
+            {tab === "tasks" && <TasksPanel snap={snap} node={node} />}
             {tab === "brief" && (
               <BriefingPanel snap={snap} node={node} onSelect={setSelected} />
             )}
@@ -299,6 +319,23 @@ export function App({ node }: { node: CommandNode }) {
             onSelect={setSelected}
             team={teamMarkers}
             focus={focus}
+            places={placesShown(snap, placeFilter).map(({ place: p }) => ({
+              id: p.placeId,
+              kind: p.kind,
+              priority: p.priority,
+              title: p.title,
+              lon: p.location.lonE7 / 1e7,
+              lat: p.location.latE7 / 1e7,
+              retired: !!p.retired,
+            }))}
+            onMapClick={
+              pinning
+                ? (lon, lat) => {
+                    setPinAt({ lon, lat });
+                    setPinning(false);
+                  }
+                : null
+            }
           />
         </section>
         <Inspector obs={selected} snap={snap} node={node} />

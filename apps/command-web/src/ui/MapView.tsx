@@ -109,6 +109,17 @@ function toGeoJson(observations: ObservationView[]) {
   };
 }
 
+/** A place note on the map. */
+export interface PlaceMarker {
+  id: string;
+  kind: string;
+  priority: "urgent" | "high" | "normal";
+  title: string;
+  lon: number;
+  lat: number;
+  retired: boolean;
+}
+
 /** A responder's last known position, drawn as a labelled square (reports are circles). */
 export interface TeamMarker {
   id: string;
@@ -127,6 +138,8 @@ export function MapView({
   onSelect,
   team = [],
   focus = null,
+  places = [],
+  onMapClick,
 }: {
   observations: ObservationView[];
   selectedId: string | null;
@@ -134,7 +147,56 @@ export function MapView({
   team?: TeamMarker[];
   /** Fly here when it changes (e.g. "Show on map" on a call for help). */
   focus?: { lon: number; lat: number; key: string } | null;
+  places?: PlaceMarker[];
+  /** When set, a click on the map reports where (used to place a pin) instead of selecting. */
+  onMapClick?: ((lon: number, lat: number) => void) | null;
 }) {
+  const placeMarkers = useRef(new Map<string, Marker>());
+  const clickRef = useRef(onMapClick);
+  clickRef.current = onMapClick;
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    const handler = (e: { lngLat: { lng: number; lat: number } }) =>
+      clickRef.current?.(e.lngLat.lng, e.lngLat.lat);
+    m.on("click", handler);
+    m.getCanvas().style.cursor = onMapClick ? "crosshair" : "";
+    return () => {
+      m.off("click", handler);
+    };
+  }, [onMapClick]);
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    const seen = new Set<string>();
+    for (const p of places) {
+      seen.add(p.id);
+      let mk = placeMarkers.current.get(p.id);
+      if (!mk) {
+        mk = new Marker({
+          element: document.createElement("div"),
+          anchor: "bottom",
+        })
+          .setLngLat([p.lon, p.lat])
+          .addTo(m);
+        placeMarkers.current.set(p.id, mk);
+      }
+      mk.setLngLat([p.lon, p.lat]);
+      const el = mk.getElement();
+      el.className = `place-marker ${p.priority}${p.retired ? " retired" : ""}`;
+      el.textContent = `${p.kind.replace(/_/g, " ").toUpperCase()} · ${p.title}`;
+      el.setAttribute(
+        "aria-label",
+        `${p.priority} ${p.kind.replace(/_/g, " ")}: ${p.title}${p.retired ? ", no longer valid" : ""}`,
+      );
+    }
+    for (const [id, mk] of placeMarkers.current) {
+      if (!seen.has(id)) {
+        mk.remove();
+        placeMarkers.current.delete(id);
+      }
+    }
+  }, [places]);
   useEffect(() => {
     if (focus && map.current)
       map.current.flyTo({ center: [focus.lon, focus.lat], zoom: 16 });

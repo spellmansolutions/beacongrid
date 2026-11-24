@@ -24,7 +24,10 @@ export type EventType =
   | 'rollcall.requested'
   | 'sos.raised'
   | 'sos.acknowledged'
-  | 'sos.resolved';
+  | 'sos.resolved'
+  | 'comment.added'
+  | 'place.pinned'
+  | 'place.retired';
 
 export interface EventEnvelope {
   schemaVersion: number;

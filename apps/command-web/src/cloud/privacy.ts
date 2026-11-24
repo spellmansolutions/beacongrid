@@ -44,6 +44,20 @@ export function heldFromCloud(events: EventEnvelope[]): {
       personObs.has(e.payload.observationId)
     )
       eventIds.add(e.eventId);
+    // Comments marked person-related, or on a person-related report, stay off the cloud too.
+    if (e.eventType === "comment.added") {
+      const t = e.payload.target as { type?: string; id?: string } | undefined;
+      if (
+        e.payload.privacyClass === "person_related" ||
+        (t?.type === "observation" && personObs.has(String(t.id)))
+      ) {
+        eventIds.add(e.eventId);
+        for (const h of Array.isArray(e.payload.evidenceHashes)
+          ? (e.payload.evidenceHashes as string[])
+          : [])
+          blobHashes.add(h);
+      }
+    }
   }
   return { eventIds, blobHashes };
 }

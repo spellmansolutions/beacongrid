@@ -12,6 +12,11 @@ import {
   type ObservationView,
   type PeerInfo,
   type EventSigner,
+  type CommentTargetType,
+  type CommentView,
+  type PlaceKind,
+  type PlacePriority,
+  type TaskKind,
   type Provenance,
 } from "@beacongrid/mesh-core";
 import { deviceSigner } from "../journal/deviceKey.ts";
@@ -24,7 +29,7 @@ import {
   type NearbyReport,
   type PreSendResult,
 } from "../ai/fieldChecks.ts";
-import { catchUpInput } from "../ai/chatAi.ts";
+import { catchUpInput, threadInput } from "../ai/chatAi.ts";
 import { teamRows } from "./team.ts";
 import { connectRadioSim } from "@beacongrid/mesh-core/radiosim";
 import {
@@ -37,6 +42,7 @@ import {
   preSendCheck,
   catchUp,
   shortenBroadcast,
+  summarizeThread,
   type CatchUpResult,
   tagPhoto,
   type ModelState,
@@ -961,6 +967,22 @@ export class CommandNode {
               reasons: x.reasons,
             };
           }),
+        [...this.snap.view.tasks.values()]
+          .filter(
+            (t) =>
+              t.outcome && Date.now() - Date.parse(t.outcome.at) < 3 * 3600_000,
+          )
+          .sort((a, b) => (a.outcome!.at < b.outcome!.at ? 1 : -1))
+          .map((t) => ({
+            task: `${t.kind.replace(/_/g, " ")}: ${t.description.slice(0, 80)}`,
+            outcome: t.outcome!.outcome.replace(/_/g, " "),
+            note: t.outcome!.note.slice(0, 140),
+            minutesAgo: Math.max(
+              0,
+              Math.round((Date.now() - Date.parse(t.outcome!.at)) / 60_000),
+            ),
+            reportId: t.outcome!.reportObservationId,
+          })),
       );
       this.set({ briefing: r, briefingStatus: { kind: "idle" } });
       this.log(
@@ -990,6 +1012,7 @@ export class CommandNode {
     leadId: string | null;
     observationIds: string[];
     assigneeDeviceId: string | null;
+    kind?: TaskKind;
   }) {
     const approvedBy = this.snap.commanderName.trim();
     if (!approvedBy) throw new Error("Enter the commander name first");
@@ -999,12 +1022,117 @@ export class CommandNode {
       ...(t.leadId ? { leadId: t.leadId } : {}),
       observationIds: t.observationIds,
       ...(t.assigneeDeviceId ? { assigneeDeviceId: t.assigneeDeviceId } : {}),
+      kind: t.kind ?? "check",
       approvedBy,
     });
     this.log(
       "info",
       `Task approved by ${approvedBy}${t.assigneeDeviceId ? ` for ${t.assigneeDeviceId}` : ""}`,
     );
+  }
+
+  // ---- comments, place notes, report-backs --------------------------------------
+
+  /** A comment on a report, task, place, lead or SOS. Travels the mesh like everything else. */
+  async addComment(c: {
+    targetType: CommentTargetType;
+    targetId: string;
+    text: string;
+    file: File | null;
+    personRelated: boolean;
+  }): Promise<void> {
+    let meta: BlobMeta | null = null;
+    if (c.file) {
+      const img = await downscale(c.file);
+      meta = await this.node.addBlob(img.mime, img.bytes);
+    }
+    await this.node.append("comment.added", {
+      commentId: `cm-${ulid(Date.now()).slice(-10).toLowerCase()}`,
+      target: { type: c.targetType, id: c.targetId },
+      text: c.text.trim().slice(0, 500),
+      authorLabel: this.snap.commanderName.trim().slice(0, 40),
+      privacyClass: c.personRelated ? "person_related" : "general",
+      evidenceHashes: meta ? [meta.hash] : [],
+    });
+  }
+
+  /** Pin a note to a place on the map. */
+  async pinPlace(p: {
+    kind: PlaceKind;
+    priority: PlacePriority;
+    title: string;
+    text: string;
+    lon: number;
+    lat: number;
+  }): Promise<void> {
+    await this.node.append("place.pinned", {
+      placeId: `pl-${ulid(Date.now()).slice(-10).toLowerCase()}`,
+      kind: p.kind,
+      priority: p.priority,
+      title: p.title.trim().slice(0, 80),
+      text: p.text.trim().slice(0, 280),
+      location: {
+        latE7: Math.round(p.lat * 1e7),
+        lonE7: Math.round(p.lon * 1e7),
+        accuracyM: 10,
+        simulated: true,
+      },
+      by: this.snap.commanderName.trim().slice(0, 60),
+    });
+  }
+
+  /** No longer valid: a named person takes the note down for everyone (it stays in the journal). */
+  async retirePlace(placeId: string, note = ""): Promise<void> {
+    const by = this.snap.commanderName.trim();
+    if (!by) throw new Error("Enter the commander name first");
+    await this.node.append("place.retired", {
+      placeId,
+      by,
+      note: note.slice(0, 140),
+    });
+  }
+
+  /**
+   * Apply a report-back to the report it follows up: the original takes the follow-up's
+   * category and access state (from its confirmation, else its AI tags), confirmed by this
+   * station as an edit. A person presses the button; nothing changes on its own.
+   */
+  async applyFollowUp(originalId: string, followUpId: string): Promise<void> {
+    const orig = this.snap.view.observations.get(originalId);
+    const f = this.snap.view.observations.get(followUpId);
+    const src =
+      f?.confirmed ??
+      f?.suggestions.find((s) => s.purpose === "capture_tags")?.output;
+    if (!orig || !f || !src) throw new Error("the follow-up has no tags yet");
+    await this.node.append("observation.confirmed", {
+      observationId: originalId,
+      disposition: "edited",
+      confirmed: {
+        category: src.category,
+        tags: src.tags,
+        accessState: src.accessState,
+        summary:
+          `Updated by report-back ${followUpId}: ${f.humanStatement}`.slice(
+            0,
+            120,
+          ),
+      },
+    });
+    this.log(
+      "info",
+      `Report ${originalId} updated from report-back ${followUpId}`,
+    );
+  }
+
+  async summarizeThread(
+    subject: string,
+    comments: CommentView[],
+  ): Promise<CatchUpResult> {
+    return summarizeThread(subject, threadInput(comments, new Date()), {
+      policy: this.snap.policy,
+      uplink: this.snap.uplink,
+      modelState: this.snap.modelState,
+    });
   }
 
   // ---- inference follows the mesh ----------------------------------------------

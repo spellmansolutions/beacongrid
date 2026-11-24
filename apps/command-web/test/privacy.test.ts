@@ -27,3 +27,13 @@ test('location check-ins stay off the cloud', async () => {
   const c = await createEnvelope({ incidentId: 'run-x', authorDeviceId: 'a', eventType: 'device.checkin', payload: { location: { latE7: 1, lonE7: 1, accuracyM: 5, simulated: true } } });
   assert.deepEqual([...heldFromCloud([c]).eventIds], [c.eventId]);
 });
+
+test('comments on a person-related report, or marked person-related, stay off the cloud', async () => {
+  const mk = (eventType: 'observation.created' | 'comment.added', payload: Record<string, unknown>) => createEnvelope({ incidentId: 'run-x', authorDeviceId: 'a', eventType, payload });
+  const person = await mk('observation.created', { observationId: 'op', privacyClass: 'person_related' });
+  const onPerson = await mk('comment.added', { commentId: 'c1', target: { type: 'observation', id: 'op' }, text: 'x' });
+  const marked = await mk('comment.added', { commentId: 'c2', target: { type: 'task', id: 't' }, text: 'y', privacyClass: 'person_related' });
+  const plain = await mk('comment.added', { commentId: 'c3', target: { type: 'task', id: 't' }, text: 'z' });
+  const held = heldFromCloud([person, onPerson, marked, plain]).eventIds;
+  assert.ok(held.has(onPerson.eventId) && held.has(marked.eventId) && !held.has(plain.eventId));
+});

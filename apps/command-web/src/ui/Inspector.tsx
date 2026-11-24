@@ -1,3 +1,4 @@
+import { CommentThread } from "./CommentThread.tsx";
 import { deviceLabel } from "@beacongrid/mesh-core";
 import {
   PHOTO_HOP_BUDGET,
@@ -398,6 +399,87 @@ export function Inspector({
         AI suggests; a person confirms. AI never changes what a responder said
         and never dispatches a task.
       </p>
+      <FollowUps obs={obs} snap={snap} node={node} />
+      <CommentThread
+        snap={snap}
+        node={node}
+        targetType="observation"
+        targetId={obs.observationId}
+        subject={obs.humanStatement || obsTitle(obs)}
+      />
+    </section>
+  );
+}
+
+/** Report-backs: what someone found when they went. A person applies one to this report. */
+function FollowUps({
+  obs,
+  snap,
+  node,
+}: {
+  obs: ObservationView;
+  snap: Snapshot;
+  node: CommandNode;
+}) {
+  const [error, setError] = useState("");
+  const origin = obs.followsUp
+    ? snap.view.observations.get(obs.followsUp)
+    : undefined;
+  if (!obs.followUpIds.length && !origin) return null;
+  return (
+    <section className="ledger-card" aria-label="Report-backs">
+      <header>
+        <span>
+          {origin
+            ? "THIS IS A REPORT-BACK"
+            : `REPORT-BACKS (${obs.followUpIds.length})`}
+        </span>
+      </header>
+      {origin && <p>Follows up: {origin.humanStatement || obsTitle(origin)}</p>}
+      {obs.followUpIds.map((id) => {
+        const f = snap.view.observations.get(id);
+        if (!f) return null;
+        const task = f.taskId ? snap.view.tasks.get(f.taskId) : undefined;
+        const tags =
+          f.confirmed ??
+          f.suggestions.find((s) => s.purpose === "capture_tags")?.output;
+        return (
+          <div
+            key={id}
+            style={{
+              padding: "0.5rem 0.6rem",
+              borderTop: "1px solid var(--border)",
+            }}
+          >
+            <div className="mono chat-meta">
+              {time(f.occurredAt)} · {deviceLabel(snap.view, f.authorDeviceId)}
+              {task?.outcome && (
+                <span className="badge neutral">
+                  {task.outcome.outcome.replace(/_/g, " ").toUpperCase()}
+                </span>
+              )}
+            </div>
+            <p style={{ margin: "0.2rem 0" }}>{f.humanStatement}</p>
+            {tags ? (
+              <button
+                onClick={() =>
+                  node
+                    .applyFollowUp(obs.observationId, id)
+                    .catch((e: Error) => setError(e.message))
+                }
+              >
+                Apply to this report: {label(tags.category)}, access{" "}
+                {tags.accessState}
+              </button>
+            ) : (
+              <small className="muted">
+                Waiting for the report-back to be tagged
+              </small>
+            )}
+          </div>
+        );
+      })}
+      {error && <p className="flag">{error}</p>}
     </section>
   );
 }

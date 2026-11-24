@@ -18,6 +18,8 @@ import {
   SHORTEN_PROMPT_VERSION,
   catchUpJsonSchema,
   catchUpPrompt,
+  threadPrompt,
+  THREAD_PROMPT_VERSION,
   shortenJsonSchema,
   shortenPrompt,
   validateCatchUp,
@@ -346,10 +348,24 @@ export async function brief(
   since?: string,
   overdue: { minutesSilent: number; lastPositionMetres: string }[] = [],
   sos: { minutesAgo: number; positionMetres: string; reasons: string[] }[] = [],
+  outcomes: {
+    task: string;
+    outcome: string;
+    note: string;
+    minutesAgo: number;
+    reportId: string | null;
+  }[] = [],
 ): Promise<BriefingResult> {
   if (!ctx.policy.ai_enabled)
     throw new NoRouteError("AI is switched off by policy");
-  const input = briefingInput(observations, centre, since, overdue, sos);
+  const input = briefingInput(
+    observations,
+    centre,
+    since,
+    overdue,
+    sos,
+    outcomes,
+  );
   if (!input.reports.length)
     throw new NoRouteError(
       since
@@ -616,5 +632,34 @@ export async function shortenBroadcast(
     route: r.route,
     latencyMs: r.latencyMs,
     promptVersion: SHORTEN_PROMPT_VERSION,
+  };
+}
+
+/** Summarise a comment thread: current state first, every point citing a comment. On-device first. */
+export async function summarizeThread(
+  subject: string,
+  input: { items: CatchUpItem[]; ids: string[]; personRelated: number },
+  ctx: RouteContext,
+): Promise<CatchUpResult> {
+  if (input.items.length < 2)
+    throw new NoRouteError("too few comments to summarise");
+  const r = await textCall(
+    catchUpJsonSchema,
+    threadPrompt(subject, input),
+    ctx,
+  );
+  const v = validateCatchUp(r.text, input.items.length);
+  if (!v)
+    throw new Error(
+      "the model gave no summary grounded in the comments; try again",
+    );
+  return {
+    ...v,
+    items: input.items,
+    ids: input.ids,
+    route: r.route,
+    model: r.model,
+    promptVersion: THREAD_PROMPT_VERSION,
+    latencyMs: r.latencyMs,
   };
 }

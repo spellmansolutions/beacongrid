@@ -1,3 +1,4 @@
+import { TASK_KINDS, type TaskKind } from "@beacongrid/mesh-core";
 import { deviceLabel } from "@beacongrid/mesh-core";
 import type { LeadView } from "@beacongrid/mesh-core";
 import { verificationTask, type Contradiction } from "../ai/contradictions.ts";
@@ -64,6 +65,7 @@ function ApproveTask({
   );
   const [description, setDescription] = useState(source.suggested);
   const [assignee, setAssignee] = useState(options[0] ?? "");
+  const [kind, setKind] = useState<TaskKind>("check");
   const [error, setError] = useState("");
   return (
     <form
@@ -77,6 +79,7 @@ function ApproveTask({
             leadId: source.leadId,
             observationIds: source.observationIds,
             assigneeDeviceId: assignee || null,
+            kind,
           })
           .catch((err: Error) => setError(err.message));
       }}
@@ -90,6 +93,19 @@ function ApproveTask({
           onChange={(e) => setDescription(e.target.value)}
           required
         />
+      </label>
+      <label>
+        Kind of task
+        <select
+          value={kind}
+          onChange={(e) => setKind(e.target.value as TaskKind)}
+        >
+          {TASK_KINDS.map((k) => (
+            <option key={k} value={k}>
+              {k.replace(/_/g, " ")}
+            </option>
+          ))}
+        </select>
       </label>
       <label>
         Assign to

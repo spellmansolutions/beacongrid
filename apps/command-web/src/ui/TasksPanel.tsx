@@ -1,5 +1,6 @@
 import { deviceLabel } from "@beacongrid/mesh-core";
-import type { Snapshot } from "../state/commandNode.ts";
+import type { CommandNode, Snapshot } from "../state/commandNode.ts";
+import { CommentThread } from "./CommentThread.tsx";
 import { time } from "./format.tsx";
 
 const STATUS_TONE: Record<string, string> = {
@@ -10,7 +11,13 @@ const STATUS_TONE: Record<string, string> = {
   unable: "danger",
 };
 
-export function TasksPanel({ snap }: { snap: Snapshot }) {
+export function TasksPanel({
+  snap,
+  node,
+}: {
+  snap: Snapshot;
+  node: CommandNode;
+}) {
   const tasks = [...snap.view.tasks.values()].sort((a, b) =>
     a.createdAt < b.createdAt ? 1 : -1,
   );
@@ -49,13 +56,39 @@ export function TasksPanel({ snap }: { snap: Snapshot }) {
                   : "anyone in range"}
               </span>
               <span className="badge neutral">approved by {t.approvedBy}</span>
+              <span className="badge neutral">{t.kind.replace(/_/g, " ")}</span>
             </div>
+            {t.outcome && (
+              <p style={{ margin: "0.35rem 0 0" }}>
+                <strong>
+                  Report-back: {t.outcome.outcome.replace(/_/g, " ")}
+                </strong>
+                {t.outcome.note && ` · ${t.outcome.note}`}{" "}
+                <small className="muted">
+                  ({deviceLabel(snap.view, t.outcome.byDeviceId)},{" "}
+                  {time(t.outcome.at)})
+                </small>
+              </p>
+            )}
             <p className="muted" style={{ margin: "0.35rem 0 0" }}>
               {time(t.createdAt)} ·{" "}
               {acks.length
                 ? `delivered to ${acks.join(", ")}`
                 : "not yet delivered over the mesh"}
             </p>
+            <details>
+              <summary className="mono">
+                COMMENTS (
+                {snap.view.comments.get(`task:${t.taskId}`)?.length ?? 0})
+              </summary>
+              <CommentThread
+                snap={snap}
+                node={node}
+                targetType="task"
+                targetId={t.taskId}
+                subject={t.description}
+              />
+            </details>
           </li>
         );
       })}

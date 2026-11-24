@@ -258,3 +258,50 @@ test('distance and direction for alerts', async () => {
   assert.equal(distanceAndDirection(here, simLocation(5, 5)), 'here');
   assert.equal(distanceAndDirection(here, simLocation(-2000, 0)), '2.0 km W');
 });
+
+test('comments, task kinds and report-backs, follow-up links', async () => {
+  const t = (m: number) => new Date(Date.UTC(2026, 10, 24, 10, m));
+  const mk = (eventType: EventEnvelope['eventType'], author: string, payload: Record<string, unknown>, m: number) =>
+    createEnvelope({ incidentId: INCIDENT, authorDeviceId: author, eventType, payload, now: t(m) });
+  const events = [
+    await mk('observation.created', 'a', { observationId: 'o1', humanStatement: 'Road blocked' }, 1),
+    await mk('task.created', 'web', { taskId: 't1', description: 'Clear it', observationIds: ['o1'], approvedBy: 'Sam', kind: 'clear_route' }, 2),
+    await mk('task.created', 'web', { taskId: 't2', description: 'x', observationIds: [], approvedBy: 'Sam', kind: 'nonsense' }, 2),
+    await mk('comment.added', 'b', { commentId: 'c1', target: { type: 'observation', id: 'o1' }, text: 'Still blocked at 10:05' }, 5),
+    await mk('comment.added', 'b', { commentId: 'c2', target: { type: 'bogus', id: 'o1' }, text: 'x' }, 6),
+    await mk('observation.created', 'b', { observationId: 'o2', humanStatement: 'Cleared, one lane open', followsUp: 'o1', taskId: 't1' }, 30),
+    await mk('task.status', 'b', { taskId: 't1', status: 'done', outcome: 'cleared', note: 'Moved the tree', reportObservationId: 'o2' }, 31),
+  ];
+  const view = projectIncident(events.reverse());
+  assert.equal(view.tasks.get('t1')!.kind, 'clear_route');
+  assert.equal(view.tasks.get('t2')!.kind, 'check');
+  assert.deepEqual(view.tasks.get('t1')!.outcome!.outcome, 'cleared');
+  assert.equal(view.tasks.get('t1')!.outcome!.reportObservationId, 'o2');
+  assert.deepEqual(view.observations.get('o1')!.followUpIds, ['o2']);
+  assert.equal(view.observations.get('o2')!.followsUp, 'o1');
+  assert.deepEqual(view.comments.get('observation:o1')!.map((c) => c.commentId), ['c1']);
+});
+
+test('place notes: pinned, retired only by a named person or the author; filtered by priority, distance and kind', async () => {
+  const { filterPlaces, simLocation } = await import('../src/index.ts');
+  const t = (m: number) => new Date(Date.UTC(2026, 10, 24, 10, m));
+  const mk = (eventType: EventEnvelope['eventType'], author: string, payload: Record<string, unknown>, m: number) =>
+    createEnvelope({ incidentId: INCIDENT, authorDeviceId: author, eventType, payload, now: t(m) });
+  const events = [
+    await mk('place.pinned', 'a', { placeId: 'p1', kind: 'hazard', priority: 'urgent', title: 'Gas leak', location: simLocation(0, -400) }, 1),
+    await mk('place.pinned', 'a', { placeId: 'p2', kind: 'resource', priority: 'normal', title: 'Water point', location: simLocation(50, 0) }, 2),
+    await mk('place.pinned', 'b', { placeId: 'p3', kind: 'closed', priority: 'high', title: 'Bridge closed', location: simLocation(0, 80) }, 3),
+    await mk('place.pinned', 'b', { placeId: 'p4', kind: 'info', title: 'no location' }, 3),
+    await mk('place.retired', 'c', { placeId: 'p3' }, 4), // no name, not the author: ignored
+    await mk('place.retired', 'c', { placeId: 'p2', by: 'Sam', note: 'dry' }, 5),
+  ];
+  const view = projectIncident(events);
+  assert.equal(view.places.has('p4'), false);
+  assert.equal(view.places.get('p3')!.retired, null);
+  assert.equal(view.places.get('p2')!.retired!.by, 'Sam');
+  const here = simLocation(0, 0);
+  assert.deepEqual(filterPlaces(view.places.values(), { from: here }).map((x) => [x.place.placeId, x.distanceM]), [['p1', 400], ['p3', 80]]);
+  assert.deepEqual(filterPlaces(view.places.values(), { from: here, maxDistanceM: 100 }).map((x) => x.place.placeId), ['p3']);
+  assert.deepEqual(filterPlaces(view.places.values(), { priorities: ['high', 'normal'], includeRetired: true }).map((x) => x.place.placeId), ['p3', 'p2']);
+  assert.deepEqual(filterPlaces(view.places.values(), { kinds: ['hazard'] }).map((x) => x.place.placeId), ['p1']);
+});
