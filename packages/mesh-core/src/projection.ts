@@ -75,10 +75,40 @@ export interface TaskView {
   createdAt: string;
 }
 
+/** A chat message. `to` null = everyone on the incident. Every device relays and can read it: addressed, not private. */
+export interface MessageView {
+  messageId: string;
+  eventId: string;
+  authorDeviceId: string;
+  /** Optional sender name ("Sam, team B"). */
+  authorLabel: string;
+  to: string | null;
+  text: string;
+  evidenceHashes: string[];
+  replyTo: string | null;
+  privacyClass: 'general' | 'person_related';
+  location: { latE7: number; lonE7: number; accuracyM: number; simulated: boolean } | null;
+  at: string;
+}
+
+/** A commander's broadcast to every device. Relayed like any event; shown until it expires. */
+export interface BroadcastView {
+  broadcastId: string;
+  eventId: string;
+  authorDeviceId: string;
+  issuedBy: string;
+  text: string;
+  priority: 'info' | 'urgent';
+  expiresAt: string;
+  at: string;
+}
+
 export interface IncidentView {
   observations: Map<string, ObservationView>;
   leads: Map<string, LeadView>;
   tasks: Map<string, TaskView>;
+  messages: Map<string, MessageView>;
+  broadcasts: Map<string, BroadcastView>;
   cloudAcceptedEventIds: Set<string>;
 }
 
@@ -103,6 +133,8 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
     observations: new Map(),
     leads: new Map(),
     tasks: new Map(),
+    messages: new Map(),
+    broadcasts: new Map(),
     cloudAcceptedEventIds: new Set(),
   };
   const sorted = [...events].sort(byTimeThenId);
@@ -164,6 +196,42 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
       });
     } else if (e.eventType === 'sync.cloud_accepted') {
       for (const id of strArr(p.eventIds)) view.cloudAcceptedEventIds.add(id);
+    } else if (e.eventType === 'message.posted') {
+      const id = str(p.messageId);
+      const text = str(p.text).slice(0, 500);
+      if (!id || view.messages.has(id) || (!text && !strArr(p.evidenceHashes).length)) continue;
+      const loc = p.location as Record<string, unknown> | undefined;
+      view.messages.set(id, {
+        messageId: id,
+        eventId: e.eventId,
+        authorDeviceId: e.authorDeviceId,
+        authorLabel: str(p.authorLabel).slice(0, 40),
+        to: str(p.to) && p.to !== 'all' ? str(p.to) : null,
+        text,
+        evidenceHashes: strArr(p.evidenceHashes).slice(0, 1),
+        replyTo: str(p.replyTo) || null,
+        privacyClass: p.privacyClass === 'person_related' ? 'person_related' : 'general',
+        location:
+          loc && typeof loc.latE7 === 'number' && typeof loc.lonE7 === 'number'
+            ? { latE7: loc.latE7, lonE7: loc.lonE7, accuracyM: typeof loc.accuracyM === 'number' ? loc.accuracyM : 0, simulated: loc.simulated === true }
+            : null,
+        at: e.occurredAt,
+      });
+    } else if (e.eventType === 'broadcast.issued') {
+      const id = str(p.broadcastId);
+      const text = str(p.text).slice(0, 280);
+      // Like a task, a broadcast without a named person behind it is ignored.
+      if (!id || !text || !str(p.issuedBy) || view.broadcasts.has(id)) continue;
+      view.broadcasts.set(id, {
+        broadcastId: id,
+        eventId: e.eventId,
+        authorDeviceId: e.authorDeviceId,
+        issuedBy: str(p.issuedBy).slice(0, 60),
+        text,
+        priority: p.priority === 'urgent' ? 'urgent' : 'info',
+        expiresAt: str(p.expiresAt) || new Date(Date.parse(e.occurredAt) + 2 * 3600_000).toISOString(),
+        at: e.occurredAt,
+      });
     }
   }
 

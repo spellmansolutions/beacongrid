@@ -14,6 +14,17 @@ import {
 import { firebaseApp, firebaseConfigured, type Policy } from "../firebase.ts";
 import { normalizeOutput, observationJsonSchema } from "./contract.ts";
 import {
+  CATCHUP_PROMPT_VERSION,
+  SHORTEN_PROMPT_VERSION,
+  catchUpJsonSchema,
+  catchUpPrompt,
+  shortenJsonSchema,
+  shortenPrompt,
+  validateCatchUp,
+  validateShortened,
+  type CatchUpItem,
+} from "./chatAi.ts";
+import {
   preSendJsonSchema,
   preSendPrompt,
   rulesOnlyPreSend,
@@ -480,5 +491,128 @@ export async function preSendCheck(
       req.nearby,
     ),
     latencyMs: Math.round(performance.now() - started),
+  };
+}
+
+const textModels = new Map<string, GenerativeModel>();
+
+/** A short text-only JSON call: this station's model first; the cloud only with the uplink. */
+async function textCall(
+  schema: object,
+  prompt: string,
+  ctx: RouteContext,
+): Promise<{
+  text: string;
+  route: InferenceRoute;
+  model: string;
+  latencyMs: number;
+}> {
+  if (!ctx.policy.ai_enabled)
+    throw new NoRouteError("AI is switched off by policy");
+  if (!firebaseConfigured) throw new NoRouteError("Firebase is not configured");
+  const local = ctx.modelState === "available";
+  if (!local && !ctx.uplink)
+    throw new NoRouteError("no uplink and no on-device model on this station");
+  const mode = local
+    ? ctx.uplink
+      ? InferenceMode.PREFER_ON_DEVICE
+      : InferenceMode.ONLY_ON_DEVICE
+    : InferenceMode.ONLY_IN_CLOUD;
+  const key = `${mode}|${ctx.policy.cloud_model}|${JSON.stringify(schema).length}|${Object.keys((schema as { properties: object }).properties).join()}`;
+  let m = textModels.get(key);
+  if (!m) {
+    const ai = getAI(firebaseApp(), {
+      backend: new GoogleAIBackend(),
+      useLimitedUseAppCheckTokens: true,
+    });
+    m = getGenerativeModel(ai, {
+      mode,
+      inCloudParams: {
+        model: ctx.policy.cloud_model,
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseJsonSchema: schema as Record<string, unknown>,
+          temperature: 0.2,
+        },
+      },
+      onDeviceParams: {
+        createOptions: {
+          expectedInputs: [{ type: "text", languages: ["en"] }],
+          temperature: 0.2,
+          topK: 3,
+        } as never,
+        promptOptions: { responseConstraint: schema },
+      },
+    });
+    textModels.set(key, m);
+  }
+  const started = performance.now();
+  const result = await m.generateContent(prompt);
+  const route: InferenceRoute =
+    result.response.inferenceSource === InferenceSource.ON_DEVICE
+      ? "ON_DEVICE"
+      : "IN_CLOUD";
+  return {
+    text: result.response.text(),
+    route,
+    model:
+      route === "ON_DEVICE"
+        ? `${ctx.policy.ondevice_model_tier} (Chrome)`
+        : ctx.policy.cloud_model,
+    latencyMs: Math.round(performance.now() - started),
+  };
+}
+
+export interface CatchUpResult {
+  points: { text: string; item: number }[];
+  needsReply: string;
+  items: CatchUpItem[];
+  ids: string[];
+  route: InferenceRoute;
+  model: string;
+  promptVersion: string;
+  latencyMs: number;
+}
+
+/** "What did I miss": the chat since the last look, every point citing an item. */
+export async function catchUp(
+  input: { items: CatchUpItem[]; ids: string[]; personRelated: number },
+  ctx: RouteContext,
+): Promise<CatchUpResult> {
+  if (!input.items.length)
+    throw new NoRouteError("nothing new since your last look");
+  const r = await textCall(catchUpJsonSchema, catchUpPrompt(input), ctx);
+  const v = validateCatchUp(r.text, input.items.length);
+  if (!v)
+    throw new Error(
+      "the model gave no summary grounded in the messages; try again",
+    );
+  return {
+    ...v,
+    items: input.items,
+    ids: input.ids,
+    route: r.route,
+    model: r.model,
+    promptVersion: CATCHUP_PROMPT_VERSION,
+    latencyMs: r.latencyMs,
+  };
+}
+
+/** A broadcast rewritten for one glance; null when the rewrite changed facts or ran long. */
+export async function shortenBroadcast(
+  text: string,
+  ctx: RouteContext,
+): Promise<{
+  text: string | null;
+  route: InferenceRoute;
+  latencyMs: number;
+  promptVersion: string;
+}> {
+  const r = await textCall(shortenJsonSchema, shortenPrompt(text), ctx);
+  return {
+    text: validateShortened(r.text, text),
+    route: r.route,
+    latencyMs: r.latencyMs,
+    promptVersion: SHORTEN_PROMPT_VERSION,
   };
 }

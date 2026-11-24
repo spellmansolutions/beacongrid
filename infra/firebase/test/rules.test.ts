@@ -149,3 +149,13 @@ test('a signature, when present, must have the es256 wire form', async () => {
   await assertFails(upload('alice', { ...e, signature: 'x'.repeat(5000) }));
   await assertFails(upload('alice', { ...e, signature: 'ed25519:abc' }));
 });
+
+test('anyone in the incident can post a message; only a commander can upload a broadcast', async () => {
+  await join('alice', 'responder', 'field-code');
+  await join('carol', 'commander', 'command-code');
+  const msg = await sealed('message.posted', { messageId: 'm1', text: 'Need a chainsaw', to: 'all' });
+  await assertSucceeds(upload('alice', msg));
+  const b = await sealed('broadcast.issued', { broadcastId: 'b1', text: 'Avoid Elm St', priority: 'urgent', issuedBy: 'Carol' });
+  await assertFails(upload('alice', b));
+  await assertSucceeds(upload('carol', b));
+});

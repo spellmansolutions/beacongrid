@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- Window behind Compose: the Field Ledger `ground` token, so launch and resize never flash the wrong colour. -->
+  <style name="Theme.BeaconGrid" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <item name="android:windowBackground">#F7F6F1</item>
+  </style>
+</resources>

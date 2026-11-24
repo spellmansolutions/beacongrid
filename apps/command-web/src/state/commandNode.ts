@@ -23,6 +23,7 @@ import {
   type NearbyReport,
   type PreSendResult,
 } from "../ai/fieldChecks.ts";
+import { catchUpInput } from "../ai/chatAi.ts";
 import { connectRadioSim } from "@beacongrid/mesh-core/radiosim";
 import {
   brief,
@@ -32,6 +33,9 @@ import {
   onDeviceModelState,
   prepareOnDeviceModel,
   preSendCheck,
+  catchUp,
+  shortenBroadcast,
+  type CatchUpResult,
   tagPhoto,
   type ModelState,
   type Purpose,
@@ -108,6 +112,11 @@ export interface Snapshot {
   provenance: Map<string, { status: Provenance; keyId?: string }>;
   /** Short id of this station's own signing key, or null when it cannot sign. */
   ownKeyId: string | null;
+  /** Chat: when this station last caught up, and the latest catch-up summary (shown only). */
+  chatReadAt: string;
+  catchUp: CatchUpResult | null;
+  catchUpStatus:
+    { kind: "idle" } | { kind: "working" } | { kind: "error"; message: string };
   /** Nearby reports that disagree on open vs blocked (S5). A rule, recomputed on every change. */
   contradictions: Contradiction[];
   aiStatus: Map<string, AiStatus>;
@@ -235,6 +244,9 @@ export class CommandNode {
       provenance: new Map(),
       ownKeyId: null,
       contradictions: [],
+      chatReadAt: "",
+      catchUp: null,
+      catchUpStatus: { kind: "idle" },
       aiStatus: new Map(),
       cloud: { kind: "off", reason: "starting" },
       correlating: false,
@@ -267,6 +279,7 @@ export class CommandNode {
   // ---- lifecycle -----------------------------------------------------------
 
   async start(): Promise<void> {
+    this.set({ chatReadAt: storageGet(this.chatReadKey()) ?? "" });
     this.store = await openIdbStore(
       journalDbName(this.snap.incidentId, this.snap.deviceId),
     );
@@ -542,6 +555,134 @@ export class CommandNode {
   // ---- authoring ---------------------------------------------------------------
 
   /** A report entered at the staging post itself (also how judges try the app without phones). */
+  // ---- chat and broadcasts ------------------------------------------------------
+
+  private chatReadKey(): string {
+    return `beacongrid.chatRead.${this.snap.incidentId}`;
+  }
+
+  /** Mark the chat read up to now (per browser, per run). */
+  markChatRead(): void {
+    const now = new Date().toISOString();
+    storageSet(this.chatReadKey(), now);
+    this.set({ chatReadAt: now });
+  }
+
+  /** The pre-send check on a message: personal details and the photo. On-device only. */
+  async checkMessage(
+    text: string,
+    file: File | null,
+  ): Promise<PreSendResult & { latencyMs: number }> {
+    const img = file ? await downscale(file) : null;
+    return preSendCheck(
+      { note: text, image: img?.bytes, mime: img?.mime, nearby: [] },
+      { modelState: this.snap.modelState },
+    );
+  }
+
+  /** Post to everyone, or address one device. Every device relays and can read it: addressed, not private. */
+  async postMessage(m: {
+    text: string;
+    to: string | null;
+    file: File | null;
+    personRelated: boolean;
+    replyTo?: string | null;
+  }): Promise<void> {
+    let meta: BlobMeta | null = null;
+    if (m.file) {
+      const img = await downscale(m.file);
+      meta = await this.node.addBlob(img.mime, img.bytes);
+    }
+    await this.node.append("message.posted", {
+      messageId: `msg-${ulid(Date.now()).slice(-10).toLowerCase()}`,
+      to: m.to ?? "all",
+      text: m.text.trim().slice(0, 500),
+      authorLabel: this.snap.commanderName.trim().slice(0, 40),
+      privacyClass: m.personRelated ? "person_related" : "general",
+      evidenceHashes: meta ? [meta.hash] : [],
+      ...(m.replyTo ? { replyTo: m.replyTo } : {}),
+    });
+  }
+
+  /** A commander's broadcast: relayed to every device, shown until it expires. */
+  async issueBroadcast(b: {
+    text: string;
+    priority: "info" | "urgent";
+    minutes: number;
+  }): Promise<void> {
+    const issuedBy = this.snap.commanderName.trim();
+    if (!issuedBy) throw new Error("Enter the commander name first");
+    await this.node.append("broadcast.issued", {
+      broadcastId: `bc-${ulid(Date.now()).slice(-10).toLowerCase()}`,
+      text: b.text.trim().slice(0, 280),
+      priority: b.priority,
+      issuedBy,
+      expiresAt: new Date(Date.now() + b.minutes * 60_000).toISOString(),
+    });
+    this.log("info", `Broadcast (${b.priority}) issued by ${issuedBy}`);
+  }
+
+  async shorten(
+    text: string,
+  ): Promise<{ text: string | null; route: string; latencyMs: number }> {
+    return shortenBroadcast(text, {
+      policy: this.snap.policy,
+      uplink: this.snap.uplink,
+      modelState: this.snap.modelState,
+    });
+  }
+
+  /** A chat message that describes the ground becomes a report; the note tagger then structures it. */
+  async fileMessageAsReport(messageId: string): Promise<void> {
+    const m = this.snap.view.messages.get(messageId);
+    if (!m || !m.text.trim()) return;
+    await this.node.append("observation.created", {
+      observationId: `obs-${ulid(Date.now()).slice(-10).toLowerCase()}`,
+      kind: m.evidenceHashes.length ? "photo" : "note",
+      humanStatement: m.text.trim().slice(0, 280),
+      privacyClass: m.privacyClass,
+      ...(m.location ? { location: m.location } : {}),
+      evidenceHashes: m.evidenceHashes,
+      fromMessageId: m.messageId,
+      reportedBy: m.authorDeviceId,
+    });
+    this.log("info", `Message from ${m.authorDeviceId} filed as a report`);
+  }
+
+  /** "What did I miss": on-device first. Shown only, never journaled. */
+  async makeCatchUp(): Promise<void> {
+    if (this.snap.catchUpStatus.kind === "working") return;
+    this.set({ catchUpStatus: { kind: "working" } });
+    const since =
+      this.snap.chatReadAt || new Date(Date.now() - 60 * 60_000).toISOString();
+    try {
+      const input = catchUpInput(
+        [...this.snap.view.messages.values()],
+        [...this.snap.view.broadcasts.values()],
+        {
+          since,
+          stationId: this.snap.deviceId,
+          now: new Date(),
+        },
+      );
+      const r = await catchUp(input, {
+        policy: this.snap.policy,
+        uplink: this.snap.uplink,
+        modelState: this.snap.modelState,
+      });
+      this.set({ catchUp: r, catchUpStatus: { kind: "idle" } });
+      this.log(
+        "ai",
+        `Chat catch-up over ${r.items.length} items: ${r.route} in ${r.latencyMs} ms`,
+      );
+      this.markChatRead();
+    } catch (err) {
+      this.set({
+        catchUpStatus: { kind: "error", message: (err as Error).message },
+      });
+    }
+  }
+
   /** Prepare a report entered at this station; nothing is sealed until saveDraft. */
   async draftReport(file: File, humanStatement: string): Promise<ReportDraft> {
     const { bytes, mime } = await downscale(file);

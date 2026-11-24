@@ -1,7 +1,7 @@
 import type { EventEnvelope } from "@beacongrid/mesh-core";
 
 /**
- * Person-related reports never reach the cloud: not the report, not any AI answer or
+ * Person-related reports and chat messages never reach the cloud: not the report, not any AI answer or
  * confirmation about it, not its photo. They still travel the mesh between field devices and the
  * staging post. Returns the event ids and photo hashes the gateway must hold back.
  */
@@ -24,14 +24,12 @@ export function heldFromCloud(events: EventEnvelope[]): {
         blobHashes.add(h);
     }
   }
-  const eventIds = new Set(
-    events
-      .filter(
-        (e) =>
-          typeof e.payload.observationId === "string" &&
-          personObs.has(e.payload.observationId),
-      )
-      .map((e) => e.eventId),
-  );
+  const personMessages = events.filter((e) => e.eventType === 'message.posted' && e.payload.privacyClass === 'person_related');
+  for (const e of personMessages)
+    for (const h of Array.isArray(e.payload.evidenceHashes) ? (e.payload.evidenceHashes as string[]) : []) blobHashes.add(h);
+  const eventIds = new Set(personMessages.map((e) => e.eventId));
+  for (const e of events) {
+    if (typeof e.payload.observationId === "string" && personObs.has(e.payload.observationId)) eventIds.add(e.eventId);
+  }
   return { eventIds, blobHashes };
 }

@@ -1,5 +1,33 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  onThemeChange,
+  setThemePref,
+  themePref,
+  type ThemePref,
+} from "./ui/theme.ts";
+
+const NEXT_THEME: Record<ThemePref, ThemePref> = {
+  system: "light",
+  light: "dark",
+  dark: "system",
+};
+
+/** Cycles System → Light → Dark. The label says what is in force now. */
+function ThemeToggle() {
+  const [pref, setPref] = useState<ThemePref>(themePref);
+  useEffect(() => onThemeChange(() => setPref(themePref())), []);
+  return (
+    <button
+      className="theme-toggle"
+      onClick={() => setThemePref(NEXT_THEME[pref])}
+      aria-label={`Colour theme: ${pref}. Switch to ${NEXT_THEME[pref]}`}
+    >
+      THEME: {pref.toUpperCase()}
+    </button>
+  );
+}
 import type { CommandNode, Snapshot } from "./state/commandNode.ts";
+import { BroadcastBanner, ChatPanel, unreadCount } from "./ui/ChatPanel.tsx";
 import { ActivityLog } from "./ui/ActivityLog.tsx";
 import { AddReport } from "./ui/AddReport.tsx";
 import { Inspector } from "./ui/Inspector.tsx";
@@ -98,7 +126,9 @@ export function App({ node }: { node: CommandNode }) {
   }, [live, ordered, replay]);
   const [selectedId, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [tab, setTab] = useState<"obs" | "leads" | "tasks" | "brief">("obs");
+  const [tab, setTab] = useState<"obs" | "chat" | "leads" | "tasks" | "brief">(
+    "obs",
+  );
 
   const observations = useMemo(
     () =>
@@ -145,6 +175,7 @@ export function App({ node }: { node: CommandNode }) {
           </span>
           <CloudPill snap={snap} />
           <ModelPill snap={snap} node={node} />
+          <ThemeToggle />
           <NewRunButton node={node} />
         </div>
       </header>
@@ -153,12 +184,17 @@ export function App({ node }: { node: CommandNode }) {
         navigation, medical triage or structural assessment. All incident data
         is simulated.
       </div>
+      <BroadcastBanner snap={snap} />
       <main className="main">
         <section className="panel queue" aria-label="Reports, leads and tasks">
           <div className="tabs" role="tablist">
             {(
               [
-                ["obs", `Observations (${observations.length})`],
+                ["obs", `Reports (${observations.length})`],
+                [
+                  "chat",
+                  `Chat${unreadCount(snap) ? ` (${unreadCount(snap)} new)` : ""}`,
+                ],
                 [
                   "leads",
                   `Leads (${snap.view.leads.size + snap.contradictions.length})`,
@@ -193,6 +229,7 @@ export function App({ node }: { node: CommandNode }) {
                 onAdd={() => setAdding(true)}
               />
             )}
+            {tab === "chat" && <ChatPanel snap={snap} node={node} />}
             {tab === "leads" && (
               <LeadsPanel snap={snap} node={node} onSelect={setSelected} />
             )}

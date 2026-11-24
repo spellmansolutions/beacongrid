@@ -1,4 +1,5 @@
-import type { ObservationView } from '@beacongrid/mesh-core';
+import { cssVar, onThemeChange, resolvedTheme } from "./theme.ts";
+import type { ObservationView } from "@beacongrid/mesh-core";
 import {
   Map as MapLibreMap,
   NavigationControl,
@@ -6,12 +7,12 @@ import {
   type GeoJSONSource,
   type MapLayerMouseEvent,
   type StyleSpecification,
-} from 'maplibre-gl';
-import 'maplibre-gl/dist/maplibre-gl.css';
-import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import { useEffect, useRef } from 'react';
-import { INCIDENT_CENTRE } from '../state/commandNode.ts';
-import { obsTitle } from './format.tsx';
+} from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
+import { useEffect, useRef } from "react";
+import { INCIDENT_CENTRE } from "../state/commandNode.ts";
+import { obsTitle } from "./format.tsx";
 
 // MapLibre's worker (needed for GeoJSON layers) is self-contained; ship it as an asset so the
 // relative URL MapLibre would compute survives bundling and dev pre-bundling alike.
@@ -26,38 +27,83 @@ const style: StyleSpecification = {
   version: 8,
   sources: {
     osm: {
-      type: 'raster',
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+      type: "raster",
+      tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
       tileSize: 256,
       maxzoom: 19,
-      attribution: '© OpenStreetMap contributors',
+      attribution: "© OpenStreetMap contributors",
     },
   },
   layers: [
-    { id: 'bg', type: 'background', paint: { 'background-color': '#d9dcd3' } },
-    { id: 'osm', type: 'raster', source: 'osm', paint: { 'raster-opacity': 0.85 } },
+    { id: "bg", type: "background", paint: { "background-color": "#d9dcd3" } },
+    {
+      id: "osm",
+      type: "raster",
+      source: "osm",
+      paint: { "raster-opacity": 0.85 },
+    },
   ],
 };
 
-type Status = 'confirmed' | 'review' | 'suggested' | 'untagged';
+/**
+ * Field Ledger map paint, from the theme tokens. Dark mode inverts the raster tiles (swapping
+ * brightness min and max) and mutes them, so streets read as light lines on dark ground. Markers
+ * differ by fill and outline, not hue alone: untagged reports are hollow.
+ */
+function paintForTheme(m: MapLibreMap): void {
+  const dark = resolvedTheme() === "dark";
+  m.setPaintProperty(
+    "bg",
+    "background-color",
+    cssVar("--surface-2") || "#edebe3",
+  );
+  m.setPaintProperty("osm", "raster-brightness-min", dark ? 0.92 : 0);
+  m.setPaintProperty("osm", "raster-brightness-max", dark ? 0.12 : 1);
+  m.setPaintProperty("osm", "raster-saturation", dark ? -0.85 : -0.35);
+  m.setPaintProperty("osm", "raster-opacity", dark ? 0.9 : 0.85);
+  const ink = cssVar("--ink") || "#17191b";
+  m.setPaintProperty("obs", "circle-stroke-color", ink);
+  m.setPaintProperty("obs", "circle-color", [
+    "match",
+    ["get", "status"],
+    "confirmed",
+    cssVar("--ondevice"),
+    "review",
+    cssVar("--danger"),
+    "suggested",
+    cssVar("--cloud"),
+    cssVar("--surface"),
+  ]);
+  m.setPaintProperty("obs-halo", "circle-color", cssVar("--accent"));
+}
+
+type Status = "confirmed" | "review" | "suggested" | "untagged";
 
 function status(o: ObservationView): Status {
-  if (o.confirmed) return 'confirmed';
-  if (o.aiDisagreement || o.suggestions.some((s) => s.output.needsHumanReview)) return 'review';
-  if (o.suggestions.length) return 'suggested';
-  return 'untagged';
+  if (o.confirmed) return "confirmed";
+  if (o.aiDisagreement || o.suggestions.some((s) => s.output.needsHumanReview))
+    return "review";
+  if (o.suggestions.length) return "suggested";
+  return "untagged";
 }
 
 function toGeoJson(observations: ObservationView[]) {
   return {
-    type: 'FeatureCollection' as const,
+    type: "FeatureCollection" as const,
     features: observations
       .filter((o) => o.location)
       .map((o) => ({
-        type: 'Feature' as const,
+        type: "Feature" as const,
         id: o.observationId,
-        properties: { id: o.observationId, status: status(o), title: obsTitle(o) },
-        geometry: { type: 'Point' as const, coordinates: [o.location!.lonE7 / 1e7, o.location!.latE7 / 1e7] },
+        properties: {
+          id: o.observationId,
+          status: status(o),
+          title: obsTitle(o),
+        },
+        geometry: {
+          type: "Point" as const,
+          coordinates: [o.location!.lonE7 / 1e7, o.location!.latE7 / 1e7],
+        },
       })),
   };
 }
@@ -87,44 +133,58 @@ export function MapView({
       attributionControl: { compact: true },
     });
     map.current = m;
-    m.addControl(new NavigationControl({ showCompass: false }), 'top-right');
-    m.on('load', () => {
-      m.addSource('obs', { type: 'geojson', data: toGeoJson(latest.current.observations) });
-      m.addLayer({
-        id: 'obs-halo',
-        type: 'circle',
-        source: 'obs',
-        filter: ['==', ['get', 'id'], latest.current.selectedId ?? ''],
-        paint: { 'circle-radius': 16, 'circle-color': '#b34700', 'circle-opacity': 0.3 },
+    m.addControl(new NavigationControl({ showCompass: false }), "top-right");
+    m.on("load", () => {
+      m.addSource("obs", {
+        type: "geojson",
+        data: toGeoJson(latest.current.observations),
       });
       m.addLayer({
-        id: 'obs',
-        type: 'circle',
-        source: 'obs',
+        id: "obs-halo",
+        type: "circle",
+        source: "obs",
+        filter: ["==", ["get", "id"], latest.current.selectedId ?? ""],
         paint: {
-          'circle-radius': 9,
-          'circle-stroke-width': 2,
-          'circle-stroke-color': '#ffffff',
-          'circle-color': [
-            'match',
-            ['get', 'status'],
-            'confirmed', '#0d6b3c',
-            'review', '#a3221a',
-            'suggested', '#1d4f91',
-            '#5c6159',
+          "circle-radius": 16,
+          "circle-color": "#b3410e",
+          "circle-opacity": 0.3,
+        },
+      });
+      m.addLayer({
+        id: "obs",
+        type: "circle",
+        source: "obs",
+        paint: {
+          "circle-radius": 9,
+          "circle-stroke-width": 2,
+          "circle-stroke-color": "#ffffff",
+          "circle-color": [
+            "match",
+            ["get", "status"],
+            "confirmed",
+            "#0d6b3c",
+            "review",
+            "#a3221a",
+            "suggested",
+            "#1d4f91",
+            "#5c6159",
           ],
         },
       });
-      m.on('click', 'obs', (e: MapLayerMouseEvent) => {
+      paintForTheme(m);
+      m.on("click", "obs", (e: MapLayerMouseEvent) => {
         const id = e.features?.[0]?.properties?.id;
-        if (typeof id === 'string') onSelect(id);
+        if (typeof id === "string") onSelect(id);
       });
-      m.on('mouseenter', 'obs', () => (m.getCanvas().style.cursor = 'pointer'));
-      m.on('mouseleave', 'obs', () => (m.getCanvas().style.cursor = ''));
+      m.on("mouseenter", "obs", () => (m.getCanvas().style.cursor = "pointer"));
+      m.on("mouseleave", "obs", () => (m.getCanvas().style.cursor = ""));
       ready.current = true;
-      if (import.meta.env.DEV) (window as unknown as { __map: MapLibreMap }).__map = m;
+      if (import.meta.env.DEV)
+        (window as unknown as { __map: MapLibreMap }).__map = m;
     });
+    const off = onThemeChange(() => ready.current && paintForTheme(m));
     return () => {
+      off();
       ready.current = false;
       m.remove();
     };
@@ -134,16 +194,20 @@ export function MapView({
   useEffect(() => {
     const m = map.current;
     if (!m || !ready.current) return;
-    (m.getSource('obs') as GeoJSONSource | undefined)?.setData(toGeoJson(observations));
-    m.setFilter('obs-halo', ['==', ['get', 'id'], selectedId ?? '']);
+    (m.getSource("obs") as GeoJSONSource | undefined)?.setData(
+      toGeoJson(observations),
+    );
+    m.setFilter("obs-halo", ["==", ["get", "id"], selectedId ?? ""]);
   }, [observations, selectedId]);
 
   return (
     <>
       <div ref={el} className="map" role="region" aria-label="Incident map" />
       <div className="map-legend" aria-hidden="true">
-        <span style={{ color: '#0d6b3c' }}>●</span> confirmed&nbsp; <span style={{ color: '#1d4f91' }}>●</span> AI suggested&nbsp;{' '}
-        <span style={{ color: '#a3221a' }}>●</span> needs review&nbsp; <span style={{ color: '#5c6159' }}>●</span> untagged · locations simulated
+        <span style={{ color: "var(--ondevice)" }}>●</span> CONFIRMED{" "}
+        <span style={{ color: "var(--cloud)" }}>●</span> AI SUGGESTED{" "}
+        <span style={{ color: "var(--danger)" }}>●</span> NEEDS REVIEW{" "}
+        <span>○</span> UNTAGGED · LOCATIONS SIMULATED
       </div>
     </>
   );

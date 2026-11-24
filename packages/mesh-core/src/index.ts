@@ -27,5 +27,7 @@ export type {
   ConfirmedView,
   LeadView,
   TaskView,
+  MessageView,
+  BroadcastView,
   DeliveryState,
 } from './projection.ts';

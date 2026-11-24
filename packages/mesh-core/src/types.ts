@@ -16,7 +16,9 @@ export type EventType =
   | 'lead.proposed'
   | 'lead.disposition'
   | 'task.created'
-  | 'task.status';
+  | 'task.status'
+  | 'message.posted'
+  | 'broadcast.issued';
 
 export interface EventEnvelope {
   schemaVersion: number;

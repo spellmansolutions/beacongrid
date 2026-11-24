@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <style name="Theme.BeaconGrid" parent="@android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">#141617</item>
+  </style>
+</resources>

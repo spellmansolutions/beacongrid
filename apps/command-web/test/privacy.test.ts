@@ -13,3 +13,12 @@ test('the gateway holds back person-related reports, everything about them and t
   assert.deepEqual([...held.eventIds].sort(), [person.eventId, tag.eventId].sort());
   assert.deepEqual([...held.blobHashes], ['sha256:p']);
 });
+
+test('person-related chat messages and their photos stay off the cloud too', async () => {
+  const mk = (payload: Record<string, unknown>) => createEnvelope({ incidentId: 'run-x', authorDeviceId: 'a', eventType: 'message.posted', payload });
+  const person = await mk({ messageId: 'm1', text: 'x', privacyClass: 'person_related', evidenceHashes: ['sha256:m'] });
+  const general = await mk({ messageId: 'm2', text: 'y', privacyClass: 'general' });
+  const held = heldFromCloud([person, general]);
+  assert.deepEqual([...held.eventIds], [person.eventId]);
+  assert.deepEqual([...held.blobHashes], ['sha256:m']);
+});

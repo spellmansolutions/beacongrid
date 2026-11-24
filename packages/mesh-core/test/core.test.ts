@@ -152,3 +152,23 @@ test('a task with no named approver never appears: AI cannot dispatch', async ()
   assert.equal(view.tasks.has('t-1'), false);
   assert.equal(view.tasks.get('t-2')?.status, 'acknowledged');
 });
+
+test('messages and broadcasts project; a broadcast with no named issuer is ignored', async () => {
+  const mk = (eventType: EventEnvelope['eventType'], author: string, payload: Record<string, unknown>) =>
+    createEnvelope({ incidentId: INCIDENT, authorDeviceId: author, eventType, payload });
+  const events = [
+    await mk('message.posted', 'android-1', { messageId: 'm1', text: 'Need a chainsaw at the north road', to: 'all', location: { latE7: 1, lonE7: 2, accuracyM: 10, simulated: true } }),
+    await mk('message.posted', 'web-1', { messageId: 'm2', text: 'On its way', to: 'android-1', replyTo: 'm1' }),
+    await mk('message.posted', 'web-1', { messageId: 'm3', text: '' }),
+    await mk('broadcast.issued', 'web-1', { broadcastId: 'b1', text: 'Avoid Elm St: mudslide', priority: 'urgent', issuedBy: 'Sam', expiresAt: '2026-11-24T12:00:00.000Z' }),
+    await mk('broadcast.issued', 'android-1', { broadcastId: 'b2', text: 'All clear' }),
+  ];
+  const view = projectIncident(events);
+  assert.deepEqual([...view.messages.keys()].sort(), ['m1', 'm2']);
+  assert.equal(view.messages.get('m1')!.to, null);
+  assert.equal(view.messages.get('m2')!.to, 'android-1');
+  assert.equal(view.messages.get('m2')!.replyTo, 'm1');
+  assert.deepEqual(view.messages.get('m1')!.location, { latE7: 1, lonE7: 2, accuracyM: 10, simulated: true });
+  assert.deepEqual([...view.broadcasts.keys()], ['b1']);
+  assert.equal(view.broadcasts.get('b1')!.priority, 'urgent');
+});

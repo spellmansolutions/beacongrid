@@ -31,7 +31,9 @@
         "lead.proposed",
         "lead.disposition",
         "task.created",
-        "task.status"
+        "task.status",
+        "message.posted",
+        "broadcast.issued"
       ]
     },
     "authorDeviceId": { "type": "string", "minLength": 1, "maxLength": 64 },
