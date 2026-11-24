@@ -137,3 +137,37 @@ func settle() async { try? await Task.sleep(for: .milliseconds(300)) }
   let unapproved = try createEnvelope(incidentId: "demo-quake-001", authorDeviceId: "ai", eventType: "task.created", payload: ["taskId": "t2", "description": "x"])
   #expect(projectIncident([unapproved]).tasks.isEmpty, "AI can never dispatch")
 }
+
+// MARK: signing (S6)
+
+@Test func signaturesMadeInTypeScriptVerifyInSwiftAndARehashedForgeryIsRejected() throws {
+  struct File: Decodable {
+    var incidentId: String
+    var events: [EventEnvelope]
+    var forged: EventEnvelope
+  }
+  let file = try JSONDecoder().decode(File.self, from: try fixture("signed-events.json"))
+  #expect(file.events.count == 4)
+  for e in file.events {
+    #expect(verifySignature(e), "\(e.eventType)")
+    #expect(verifyEnvelope(e, incidentId: file.incidentId) == .ok)
+  }
+  #expect(try file.forged.computeContentHash() == file.forged.contentHash, "the forger fixed up the hash")
+  #expect(verifyEnvelope(file.forged, incidentId: file.incidentId) == .rejected("bad signature"))
+}
+
+@Test func swiftSignsInTheSharedWireFormatAndItsNodeSignsWhatItAuthors() async throws {
+  let node = MeshNode(deviceId: "ios-sig", incidentId: "demo-quake-001", role: .responder, caps: .none, store: MemoryStore(), signer: SoftwareSigner())
+  let e = try await node.append("observation.created", ["observationId": "o1", "humanStatement": "Bridge out"])
+  let sig = try #require(e.signature)
+  #expect(sig.range(of: "^es256:[A-Za-z0-9_-]{87}\\.[A-Za-z0-9_-]{86}$", options: .regularExpression) != nil)
+  let back = try JSONDecoder().decode(EventEnvelope.self, from: try JSONEncoder().encode(e))
+  #expect(verifyEnvelope(back, incidentId: "demo-quake-001") == .ok)
+  var altered = back
+  altered.payload["humanStatement"] = "Bridge fine"
+  altered.contentHash = try altered.computeContentHash()
+  #expect(verifyEnvelope(altered, incidentId: "demo-quake-001") == .rejected("bad signature"))
+  var garbage = back
+  garbage.signature = "es256:abc.def"
+  #expect(verifyEnvelope(garbage, incidentId: "demo-quake-001") == .rejected("bad signature"))
+}

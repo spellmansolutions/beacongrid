@@ -123,6 +123,8 @@ public func verifyEnvelope(_ e: EventEnvelope, incidentId: String) -> EnvelopeCh
   guard !e.authorDeviceId.isEmpty else { return .rejected("missing author") }
   guard let expected = try? e.computeContentHash() else { return .rejected("not canonicalisable") }
   guard expected == e.contentHash else { return .rejected("contentHash mismatch") }
+  // Unsigned is accepted (older clients, seed data) and flagged at HQ; a present signature must be valid.
+  if e.signature != nil, !verifySignature(e) { return .rejected("bad signature") }
   return .ok
 }
 

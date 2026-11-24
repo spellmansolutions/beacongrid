@@ -39,6 +39,7 @@ import org.beacongrid.mesh.PeerInfo
 import org.beacongrid.mesh.deliveryState
 import org.beacongrid.mesh.projectIncident
 import org.beacongrid.mesh.ulid
+import org.beacongrid.mesh.EventSigner
 
 sealed interface AiState {
   data object Working : AiState
@@ -51,6 +52,8 @@ data class LogLine(val at: Instant, val text: String)
 data class UiState(
   val deviceId: String = "",
   val incidentId: String = "",
+  /** Where this device's event-signing key lives ("StrongBox", "TEE"), or "none" if unsigned. */
+  val keyProtection: String = "none",
   val radio: RadioSimTransport.Status = RadioSimTransport.Status.CLOSED,
   val peers: List<PeerInfo> = emptyList(),
   val simUplink: Boolean = false,
@@ -89,6 +92,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   private val journalDir: File get() = File(getApplication<Application>().filesDir, "journal/$incidentId")
   private lateinit var store: FileStore
   private lateinit var node: MeshNode
+  private var signer: EventSigner? = null
   private var transport: RadioSimTransport? = null
   /** Completed once the journal and mesh node exist; nothing touches them before. */
   private val ready = CompletableDeferred<Unit>()
@@ -103,7 +107,11 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
 
   init {
     viewModelScope.launch {
-      withContext(Dispatchers.IO) { store = FileStore(journalDir) }
+      withContext(Dispatchers.IO) {
+        store = FileStore(journalDir)
+        signer = DeviceKey.signer(getApplication())
+      }
+      _state.update { it.copy(keyProtection = if (signer != null) DeviceKey.protection else "none") }
       val model = FieldAI.modelState()
       _state.update { it.copy(model = model) }
       makeNode(model)
@@ -130,7 +138,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   private fun capsFor(m: FieldAI.ModelState) = if (m == FieldAI.ModelState.AVAILABLE) "image+text" else "none"
 
   private fun makeNode(model: FieldAI.ModelState) {
-    node = MeshNode(deviceId, incidentId, "responder", capsFor(model), store)
+    node = MeshNode(deviceId, incidentId, "responder", capsFor(model), store, signer = signer)
     node.on { e -> viewModelScope.launch { handle(e) } }
   }
 

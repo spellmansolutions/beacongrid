@@ -1,4 +1,6 @@
 import {
+  authorKeys,
+  keyIdOf,
   MeshNode,
   projectIncident,
   ulid,
@@ -8,13 +10,36 @@ import {
   type ModelCaps,
   type ObservationView,
   type PeerInfo,
-} from '@beacongrid/mesh-core';
-import { connectRadioSim } from '@beacongrid/mesh-core/radiosim';
-import { brief, correlate, NoRouteError, type BriefingResult, onDeviceModelState, prepareOnDeviceModel, tagPhoto, type ModelState, type Purpose } from '../ai/router.ts';
-import { Gateway, type CloudState } from '../cloud/gateway.ts';
-import { firebaseConfigured, loadPolicy, POLICY_DEFAULTS, type Policy } from '../firebase.ts';
-import { deleteIdbStore, journalDbName, openIdbStore, type IdbStore } from '../journal/idbStore.ts';
-import { newRunId, seedRun } from './seed.ts';
+  type EventSigner,
+  type Provenance,
+} from "@beacongrid/mesh-core";
+import { deviceSigner } from "../journal/deviceKey.ts";
+import { connectRadioSim } from "@beacongrid/mesh-core/radiosim";
+import {
+  brief,
+  correlate,
+  NoRouteError,
+  type BriefingResult,
+  onDeviceModelState,
+  prepareOnDeviceModel,
+  tagPhoto,
+  type ModelState,
+  type Purpose,
+} from "../ai/router.ts";
+import { Gateway, type CloudState } from "../cloud/gateway.ts";
+import {
+  firebaseConfigured,
+  loadPolicy,
+  POLICY_DEFAULTS,
+  type Policy,
+} from "../firebase.ts";
+import {
+  deleteIdbStore,
+  journalDbName,
+  openIdbStore,
+  type IdbStore,
+} from "../journal/idbStore.ts";
+import { newRunId, seedRun } from "./seed.ts";
 
 /**
  * Command web as a RescueMesh node. Owns the journal, the mesh connection, the read model
@@ -28,14 +53,14 @@ import { newRunId, seedRun } from './seed.ts';
 export const INCIDENT_CENTRE = { lat: 37.7749, lon: -122.4194 };
 
 export type AiStatus =
-  | { kind: 'working'; purpose: Purpose }
-  | { kind: 'waiting'; reason: string }
-  | { kind: 'error'; message: string };
+  | { kind: "working"; purpose: Purpose }
+  | { kind: "waiting"; reason: string }
+  | { kind: "error"; message: string };
 
 export interface LogEntry {
   id: number;
   at: Date;
-  kind: 'mesh' | 'ai' | 'warn' | 'info';
+  kind: "mesh" | "ai" | "warn" | "info";
   text: string;
 }
 
@@ -43,7 +68,7 @@ export interface Snapshot {
   deviceId: string;
   label: string;
   incidentId: string;
-  radio: 'connecting' | 'open' | 'closed' | 'off';
+  radio: "connecting" | "open" | "closed" | "off";
   peers: PeerInfo[];
   simUplink: boolean;
   online: boolean;
@@ -56,20 +81,25 @@ export interface Snapshot {
   acks: Map<string, string[]>;
   blobs: Set<string>;
   receivedAt: Map<string, Date>;
+  /** Authorship check for every event, by eventId (S6). */
+  provenance: Map<string, { status: Provenance; keyId?: string }>;
+  /** Short id of this station's own signing key, or null when it cannot sign. */
+  ownKeyId: string | null;
   aiStatus: Map<string, AiStatus>;
   cloud: CloudState;
   correlating: boolean;
   /** The latest briefing: shown on this station only, never journaled or sent. */
   briefing: BriefingResult | null;
-  briefingStatus: { kind: 'idle' } | { kind: 'working' } | { kind: 'error'; message: string };
+  briefingStatus:
+    { kind: "idle" } | { kind: "working" } | { kind: "error"; message: string };
   commanderName: string;
   log: LogEntry[];
 }
 
-const RADIOSIM_URL = import.meta.env.VITE_RADIOSIM_URL || 'ws://127.0.0.1:8787';
-const RADIOSIM_HTTP = RADIOSIM_URL.replace(/^ws/, 'http').replace(/\/$/, '');
-const RUN_KEY = 'beacongrid.run';
-const SEEDED_KEY = 'beacongrid.seeded';
+const RADIOSIM_URL = import.meta.env.VITE_RADIOSIM_URL || "ws://127.0.0.1:8787";
+const RADIOSIM_HTTP = RADIOSIM_URL.replace(/^ws/, "http").replace(/\/$/, "");
+const RUN_KEY = "beacongrid.run";
+const SEEDED_KEY = "beacongrid.seeded";
 
 /** The demo run this station works in. Each run is its own incident: own journal, own cloud copy. */
 function activeRun(): string {
@@ -108,8 +138,8 @@ function storageSet(key: string, value: string): void {
 async function announceRun(incidentId: string): Promise<boolean> {
   try {
     const res = await fetch(`${RADIOSIM_HTTP}/api/incident`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      method: "POST",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ incidentId }),
     });
     return res.ok;
@@ -123,14 +153,17 @@ const PEER_GRACE_MS = 1200;
 const PEER_TURN_MS = 4000;
 
 function deviceIdentity(): { deviceId: string; label: string } {
-  const key = 'beacongrid.device';
+  const key = "beacongrid.device";
   try {
     const saved = localStorage.getItem(key);
     if (saved) return JSON.parse(saved);
   } catch {
     /* storage unavailable: use a fresh identity */
   }
-  const id = { deviceId: `web-${Math.random().toString(36).slice(2, 6)}`, label: 'Staging post (Chrome)' };
+  const id = {
+    deviceId: `web-${Math.random().toString(36).slice(2, 6)}`,
+    label: "Staging post (Chrome)",
+  };
   try {
     localStorage.setItem(key, JSON.stringify(id));
   } catch {
@@ -143,6 +176,9 @@ export class CommandNode {
   private listeners = new Set<() => void>();
   private snap: Snapshot;
   private store!: IdbStore;
+  private signer: EventSigner | undefined;
+  /** Events already reported in the activity log as having doubtful authorship. */
+  private flagged = new Set<string>();
   private node!: MeshNode;
   private radio: { close(): void } | null = null;
   private logSeq = 0;
@@ -158,12 +194,12 @@ export class CommandNode {
       deviceId,
       label,
       incidentId: activeRun(),
-      radio: 'off',
+      radio: "off",
       peers: [],
       simUplink: true,
       online: navigator.onLine,
       uplink: navigator.onLine,
-      modelState: 'unsupported',
+      modelState: "unsupported",
       downloadProgress: null,
       policy: { ...POLICY_DEFAULTS },
       view: projectIncident([]),
@@ -171,11 +207,13 @@ export class CommandNode {
       acks: new Map(),
       blobs: new Set(),
       receivedAt: new Map(),
+      provenance: new Map(),
+      ownKeyId: null,
       aiStatus: new Map(),
-      cloud: { kind: 'off', reason: 'starting' },
+      cloud: { kind: "off", reason: "starting" },
       correlating: false,
       briefing: null,
-      briefingStatus: { kind: 'idle' },
+      briefingStatus: { kind: "idle" },
       commanderName: loadCommanderName(),
       log: [],
     };
@@ -195,7 +233,7 @@ export class CommandNode {
     for (const fn of this.listeners) fn();
   }
 
-  private log(kind: LogEntry['kind'], text: string): void {
+  private log(kind: LogEntry["kind"], text: string): void {
     const entry: LogEntry = { id: ++this.logSeq, at: new Date(), kind, text };
     this.set({ log: [entry, ...this.snap.log].slice(0, 200) });
   }
@@ -203,19 +241,31 @@ export class CommandNode {
   // ---- lifecycle -----------------------------------------------------------
 
   async start(): Promise<void> {
-    this.store = await openIdbStore(journalDbName(this.snap.incidentId, this.snap.deviceId));
+    this.store = await openIdbStore(
+      journalDbName(this.snap.incidentId, this.snap.deviceId),
+    );
     const modelState = await onDeviceModelState();
+    this.signer = await deviceSigner(this.snap.deviceId);
+    if (!this.signer)
+      this.log(
+        "warn",
+        "No signing key in this browser: reports from this station go out unsigned",
+      );
     this.set({ modelState });
     this.node = this.createNode(modelState);
     if (storageGet(SEEDED_KEY) !== this.snap.incidentId) {
       const n = await seedRun(this.node, INCIDENT_CENTRE).catch(() => 0);
       storageSet(SEEDED_KEY, this.snap.incidentId);
-      if (n) this.log('info', `Demo run ${this.snap.incidentId} started with ${n} earlier reports from two field teams`);
+      if (n)
+        this.log(
+          "info",
+          `Demo run ${this.snap.incidentId} started with ${n} earlier reports from two field teams`,
+        );
     }
     await this.refresh();
 
-    window.addEventListener('online', this.onConnectivity);
-    window.addEventListener('offline', this.onConnectivity);
+    window.addEventListener("online", this.onConnectivity);
+    window.addEventListener("offline", this.onConnectivity);
     setInterval(() => void this.pollModel(), 5000);
 
     this.connectRadio();
@@ -232,47 +282,60 @@ export class CommandNode {
       this.gateway.start();
       void this.gateway.setUplink(this.snap.uplink);
     } else {
-      this.set({ cloud: { kind: 'off', reason: 'Firebase not configured' } });
+      this.set({ cloud: { kind: "off", reason: "Firebase not configured" } });
     }
     void loadPolicy().then((policy) => {
       this.set({ policy });
-      this.log('info', `Routing policy loaded: capture tags ${policy.route_capture_tags.toLowerCase()}`);
+      this.log(
+        "info",
+        `Routing policy loaded: capture tags ${policy.route_capture_tags.toLowerCase()}`,
+      );
       this.scheduleTagging();
     });
-    this.log('info', `Journal opened for ${this.snap.label} (${this.snap.deviceId})`);
+    this.log(
+      "info",
+      `Journal opened for ${this.snap.label} (${this.snap.deviceId})`,
+    );
     this.scheduleTagging();
   }
 
   private capsFor(state: ModelState): ModelCaps {
-    return state === 'available' ? 'image+text' : 'none';
+    return state === "available" ? "image+text" : "none";
   }
 
   private createNode(state: ModelState): MeshNode {
     const node = new MeshNode({
       deviceId: this.snap.deviceId,
       incidentId: this.snap.incidentId,
-      role: 'commander',
+      role: "commander",
       caps: this.capsFor(state),
       store: this.store,
+      signer: this.signer,
     });
-    node.on('event', (e, from) => {
+    node.on("event", (e, from) => {
       if (from) {
         this.snap.receivedAt.set(e.eventId, new Date());
-        this.log('mesh', `Received ${e.eventType} from ${from}`);
+        this.log("mesh", `Received ${e.eventType} from ${from}`);
       }
       this.queueRefresh();
     });
-    node.on('blob', (meta, from) => {
-      if (from) this.log('mesh', `Received photo ${meta.hash.slice(7, 15)} (${Math.round(meta.size / 1024)} KB) from ${from}`);
+    node.on("blob", (meta, from) => {
+      if (from)
+        this.log(
+          "mesh",
+          `Received photo ${meta.hash.slice(7, 15)} (${Math.round(meta.size / 1024)} KB) from ${from}`,
+        );
       this.queueRefresh();
     });
-    node.on('ack', () => this.queueRefresh());
-    node.on('peers', (peers) => {
+    node.on("ack", () => this.queueRefresh());
+    node.on("peers", (peers) => {
       this.set({ peers });
       this.scheduleTagging();
     });
-    node.on('rejected', (reason, from) => this.log('warn', `Rejected data from ${from}: ${reason}`));
-    node.on('error', (err) => this.log('warn', `Mesh error: ${String(err)}`));
+    node.on("rejected", (reason, from) =>
+      this.log("warn", `Rejected data from ${from}: ${reason}`),
+    );
+    node.on("error", (err) => this.log("warn", `Mesh error: ${String(err)}`));
     return node;
   }
 
@@ -281,18 +344,29 @@ export class CommandNode {
     this.radio = connectRadioSim(this.node, {
       url: RADIOSIM_URL,
       label: this.snap.label,
-      platform: 'web',
+      platform: "web",
       internet: true,
       onStatus: (radio) => {
         this.set({ radio });
-        if (radio === 'closed') this.set({ peers: [] });
+        if (radio === "closed") this.set({ peers: [] });
       },
       onEnv: ({ internet, incidentId }) => {
         // Command owns the run: if RadioSim is on another one, move the room onto ours.
         if (incidentId !== this.snap.incidentId) {
-          void announceRun(this.snap.incidentId).then((ok) => ok && this.log('info', `RadioSim moved to demo run ${this.snap.incidentId}`));
+          void announceRun(this.snap.incidentId).then(
+            (ok) =>
+              ok &&
+              this.log(
+                "info",
+                `RadioSim moved to demo run ${this.snap.incidentId}`,
+              ),
+          );
         }
-        if (internet !== this.snap.simUplink) this.log('info', `RadioSim uplink ${internet ? 'restored' : 'cut'} for this device`);
+        if (internet !== this.snap.simUplink)
+          this.log(
+            "info",
+            `RadioSim uplink ${internet ? "restored" : "cut"} for this device`,
+          );
         this.set({ simUplink: internet });
         this.updateUplink();
       },
@@ -318,7 +392,7 @@ export class CommandNode {
     if (state === this.snap.modelState) return;
     const before = this.snap.modelState;
     this.set({ modelState: state });
-    this.log('ai', `On-device model: ${before} → ${state}`);
+    this.log("ai", `On-device model: ${before} → ${state}`);
     // Peers learn our capabilities in the hello message, so reconnect when they change.
     if (this.capsFor(before) !== this.capsFor(state)) {
       this.node = this.createNode(state);
@@ -330,12 +404,14 @@ export class CommandNode {
   /** Must be called from a click handler: Chrome only downloads models after a user gesture. */
   async prepareModel(): Promise<void> {
     this.set({ downloadProgress: 0 });
-    this.log('ai', 'Preparing the on-device model (Gemini Nano in Chrome)');
+    this.log("ai", "Preparing the on-device model (Gemini Nano in Chrome)");
     try {
-      await prepareOnDeviceModel(this.snap.policy, (p) => this.set({ downloadProgress: p }));
-      this.log('ai', 'On-device model ready');
+      await prepareOnDeviceModel(this.snap.policy, (p) =>
+        this.set({ downloadProgress: p }),
+      );
+      this.log("ai", "On-device model ready");
     } catch (err) {
-      this.log('warn', `On-device model could not be prepared: ${String(err)}`);
+      this.log("warn", `On-device model could not be prepared: ${String(err)}`);
     } finally {
       this.set({ downloadProgress: null });
       await this.pollModel();
@@ -370,9 +446,43 @@ export class CommandNode {
   }
 
   private async refresh(): Promise<void> {
-    const [events, acks, blobs] = await Promise.all([this.store.allEvents(), this.store.allAcks(), this.store.listBlobs()]);
-    this.set({ events, view: projectIncident(events), acks, blobs: new Set(blobs.map((b) => b.hash)) });
+    const [events, acks, blobs] = await Promise.all([
+      this.store.allEvents(),
+      this.store.allAcks(),
+      this.store.listBlobs(),
+    ]);
+    const { provenance } = await authorKeys(events);
+    const ownKeyId = this.signer ? await keyIdOf(this.signer.publicKey) : null;
+    this.set({
+      events,
+      view: projectIncident(events),
+      acks,
+      blobs: new Set(blobs.map((b) => b.hash)),
+      provenance,
+      ownKeyId,
+    });
+    this.reportProvenance(provenance);
     this.gateway?.kick();
+  }
+
+  /** Say once, in the activity log, when an event's authorship is in doubt. Never hidden, never auto-resolved. */
+  private reportProvenance(provenance: Snapshot["provenance"]): void {
+    for (const [eventId, p] of provenance) {
+      if (
+        (p.status !== "key-conflict" && p.status !== "stripped") ||
+        this.flagged.has(eventId)
+      )
+        continue;
+      this.flagged.add(eventId);
+      const e = this.snap.events.find((x) => x.eventId === eventId);
+      const who = e?.authorDeviceId ?? "unknown device";
+      this.log(
+        "warn",
+        p.status === "key-conflict"
+          ? `${e?.eventType ?? "Event"} claims to be from ${who}, which has signed with more than one key: check before acting on it`
+          : `${e?.eventType ?? "Event"} from ${who} arrived unsigned, though that device signs its reports`,
+      );
+    }
   }
 
   /** Radio hops this photo crossed to reach this station (0: authored here, or before this session). */
@@ -385,7 +495,9 @@ export class CommandNode {
     if (cached) return cached;
     const blob = await this.store.getBlob(hash);
     if (!blob) return null;
-    const url = URL.createObjectURL(new Blob([blob.data as BlobPart], { type: blob.meta.mime }));
+    const url = URL.createObjectURL(
+      new Blob([blob.data as BlobPart], { type: blob.meta.mime }),
+    );
     this.blobUrls.set(hash, url);
     return url;
   }
@@ -397,11 +509,11 @@ export class CommandNode {
     const { bytes, mime } = await downscale(file);
     const meta: BlobMeta = await this.node.addBlob(mime, bytes);
     const jitter = () => (Math.random() - 0.5) * 0.01;
-    await this.node.append('observation.created', {
+    await this.node.append("observation.created", {
       observationId: `obs-${ulid(Date.now()).slice(-10).toLowerCase()}`,
-      kind: 'photo',
+      kind: "photo",
       humanStatement: humanStatement.trim().slice(0, 280),
-      privacyClass: 'general',
+      privacyClass: "general",
       location: {
         latE7: Math.round((INCIDENT_CENTRE.lat + jitter()) * 1e7),
         lonE7: Math.round((INCIDENT_CENTRE.lon + jitter()) * 1e7),
@@ -410,19 +522,32 @@ export class CommandNode {
       },
       evidenceHashes: [meta.hash],
     });
-    this.log('info', 'Photo report added at the staging post');
+    this.log("info", "Photo report added at the staging post");
   }
 
-  async confirm(obs: ObservationView, disposition: 'accepted' | 'edited', confirmed: { category: string; tags: string[]; accessState: string; summary: string }) {
-    await this.node.append('observation.confirmed', { observationId: obs.observationId, disposition, confirmed });
+  async confirm(
+    obs: ObservationView,
+    disposition: "accepted" | "edited",
+    confirmed: {
+      category: string;
+      tags: string[];
+      accessState: string;
+      summary: string;
+    },
+  ) {
+    await this.node.append("observation.confirmed", {
+      observationId: obs.observationId,
+      disposition,
+      confirmed,
+    });
   }
 
   async secondOpinion(obs: ObservationView): Promise<void> {
-    await this.runAi(obs, 'second_opinion', true);
+    await this.runAi(obs, "second_opinion", true);
   }
 
   async retag(obs: ObservationView): Promise<void> {
-    await this.runAi(obs, 'capture_tags', true);
+    await this.runAi(obs, "capture_tags", true);
   }
 
   // ---- leads and tasks ----------------------------------------------------------
@@ -431,7 +556,7 @@ export class CommandNode {
   setCommanderName(name: string): void {
     const clean = name.slice(0, 60);
     try {
-      localStorage.setItem('beacongrid.commander', clean);
+      localStorage.setItem("beacongrid.commander", clean);
     } catch {
       /* ignore */
     }
@@ -443,27 +568,31 @@ export class CommandNode {
     if (this.snap.correlating) return;
     this.set({ correlating: true });
     try {
-      const r = await correlate([...this.snap.view.observations.values()], INCIDENT_CENTRE, {
-        policy: this.snap.policy,
-        uplink: this.snap.uplink,
-      });
+      const r = await correlate(
+        [...this.snap.view.observations.values()],
+        INCIDENT_CENTRE,
+        {
+          policy: this.snap.policy,
+          uplink: this.snap.uplink,
+        },
+      );
       for (const l of r.leads) {
-        await this.node.append('lead.proposed', {
+        await this.node.append("lead.proposed", {
           leadId: `lead-${ulid(Date.now()).slice(-10).toLowerCase()}`,
           ...l,
-          route: 'IN_CLOUD',
+          route: "IN_CLOUD",
           model: r.model,
           promptVersion: r.promptVersion,
           latencyMs: r.latencyMs,
         });
       }
       this.log(
-        'ai',
-        `Correlation: ${r.leads.length} lead${r.leads.length === 1 ? '' : 's'} proposed (IN_CLOUD, ${r.latencyMs} ms)` +
-          (r.dropped ? `; ${r.dropped} dropped for bad citations` : ''),
+        "ai",
+        `Correlation: ${r.leads.length} lead${r.leads.length === 1 ? "" : "s"} proposed (IN_CLOUD, ${r.latencyMs} ms)` +
+          (r.dropped ? `; ${r.dropped} dropped for bad citations` : ""),
       );
     } catch (err) {
-      this.log('warn', `Correlation not run: ${(err as Error).message}`);
+      this.log("warn", `Correlation not run: ${(err as Error).message}`);
     } finally {
       this.set({ correlating: false });
     }
@@ -471,33 +600,50 @@ export class CommandNode {
 
   /** Offline briefing of this station's journal: on-device when possible. Not journaled. */
   async makeBriefing(): Promise<void> {
-    if (this.snap.briefingStatus.kind === 'working') return;
-    this.set({ briefingStatus: { kind: 'working' } });
+    if (this.snap.briefingStatus.kind === "working") return;
+    this.set({ briefingStatus: { kind: "working" } });
     try {
-      const r = await brief([...this.snap.view.observations.values()], INCIDENT_CENTRE, {
-        policy: this.snap.policy,
-        uplink: this.snap.uplink,
-        modelState: this.snap.modelState,
-      });
-      this.set({ briefing: r, briefingStatus: { kind: 'idle' } });
-      this.log('ai', `Briefing from ${r.reportCount} reports: ${r.route} in ${r.latencyMs} ms`);
+      const r = await brief(
+        [...this.snap.view.observations.values()],
+        INCIDENT_CENTRE,
+        {
+          policy: this.snap.policy,
+          uplink: this.snap.uplink,
+          modelState: this.snap.modelState,
+        },
+      );
+      this.set({ briefing: r, briefingStatus: { kind: "idle" } });
+      this.log(
+        "ai",
+        `Briefing from ${r.reportCount} reports: ${r.route} in ${r.latencyMs} ms`,
+      );
     } catch (err) {
-      this.set({ briefingStatus: { kind: 'error', message: (err as Error).message } });
-      this.log('warn', `Briefing not made: ${(err as Error).message}`);
+      this.set({
+        briefingStatus: { kind: "error", message: (err as Error).message },
+      });
+      this.log("warn", `Briefing not made: ${(err as Error).message}`);
     }
   }
 
-  async disposeLead(leadId: string, disposition: 'accepted' | 'dismissed'): Promise<void> {
+  async disposeLead(
+    leadId: string,
+    disposition: "accepted" | "dismissed",
+  ): Promise<void> {
     const by = this.snap.commanderName.trim();
-    if (!by) throw new Error('Enter the commander name first');
-    await this.node.append('lead.disposition', { leadId, disposition, by });
+    if (!by) throw new Error("Enter the commander name first");
+    await this.node.append("lead.disposition", { leadId, disposition, by });
   }
 
   /** A person approves a task; only then does it exist. AI never dispatches. */
-  async approveTask(t: { description: string; leadId: string | null; observationIds: string[]; assigneeDeviceId: string | null }) {
+  async approveTask(t: {
+    description: string;
+    leadId: string | null;
+    observationIds: string[];
+    assigneeDeviceId: string | null;
+  }) {
     const approvedBy = this.snap.commanderName.trim();
-    if (!approvedBy) throw new Error('Enter the commander name first');
-    await this.node.append('task.created', {
+    if (!approvedBy) throw new Error("Enter the commander name first");
+    await this.node.append("task.created", {
       taskId: `task-${ulid(Date.now()).slice(-10).toLowerCase()}`,
       description: t.description.trim().slice(0, 200),
       ...(t.leadId ? { leadId: t.leadId } : {}),
@@ -505,7 +651,10 @@ export class CommandNode {
       ...(t.assigneeDeviceId ? { assigneeDeviceId: t.assigneeDeviceId } : {}),
       approvedBy,
     });
-    this.log('info', `Task approved by ${approvedBy}${t.assigneeDeviceId ? ` for ${t.assigneeDeviceId}` : ''}`);
+    this.log(
+      "info",
+      `Task approved by ${approvedBy}${t.assigneeDeviceId ? ` for ${t.assigneeDeviceId}` : ""}`,
+    );
   }
 
   // ---- inference follows the mesh ----------------------------------------------
@@ -516,48 +665,71 @@ export class CommandNode {
    * breaking ties. Others wait their turn and usually find the suggestion already there.
    */
   private taggingRank(): number {
-    const score = (caps: string, role: string) => (caps === 'image+text' ? 2 : role === 'commander' ? 1 : 0);
-    const mine = score(this.capsFor(this.snap.modelState), 'commander');
+    const score = (caps: string, role: string) =>
+      caps === "image+text" ? 2 : role === "commander" ? 1 : 0;
+    const mine = score(this.capsFor(this.snap.modelState), "commander");
     return this.snap.peers.filter((p) => {
       if (!p.compatible) return false;
       const theirs = score(p.caps, p.role);
-      return theirs > mine || (theirs === mine && p.deviceId < this.snap.deviceId);
+      return (
+        theirs > mine || (theirs === mine && p.deviceId < this.snap.deviceId)
+      );
     }).length;
   }
 
   private scheduleTagging(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = setTimeout(() => void this.tagUntagged(), PEER_GRACE_MS + this.taggingRank() * PEER_TURN_MS);
+    this.retryTimer = setTimeout(
+      () => void this.tagUntagged(),
+      PEER_GRACE_MS + this.taggingRank() * PEER_TURN_MS,
+    );
   }
 
   private async tagUntagged(): Promise<void> {
     for (const obs of this.snap.view.observations.values()) {
-      if (obs.kind !== 'photo' || obs.confirmed) continue;
-      if (obs.suggestions.some((s) => s.purpose === 'capture_tags')) continue;
+      if (obs.kind !== "photo" || obs.confirmed) continue;
+      if (obs.suggestions.some((s) => s.purpose === "capture_tags")) continue;
       // A failed request is retried by a person (Retry), not in a loop.
-      if (this.snap.aiStatus.get(obs.observationId)?.kind === 'error') continue;
-      await this.runAi(obs, 'capture_tags', false);
+      if (this.snap.aiStatus.get(obs.observationId)?.kind === "error") continue;
+      await this.runAi(obs, "capture_tags", false);
     }
   }
 
-  private async runAi(obs: ObservationView, purpose: Purpose, manual: boolean): Promise<void> {
+  private async runAi(
+    obs: ObservationView,
+    purpose: Purpose,
+    manual: boolean,
+  ): Promise<void> {
     const key = `${obs.observationId}:${purpose}`;
     if (this.inFlight.has(key)) return;
     const hash = obs.evidenceHashes[0];
     const blob = hash ? await this.store.getBlob(hash) : undefined;
     if (!blob) {
-      this.setAi(obs.observationId, { kind: 'waiting', reason: 'record arrived; photo still crossing the mesh' });
+      this.setAi(obs.observationId, {
+        kind: "waiting",
+        reason: "record arrived; photo still crossing the mesh",
+      });
       return;
     }
 
     this.inFlight.add(key);
-    this.setAi(obs.observationId, { kind: 'working', purpose });
+    this.setAi(obs.observationId, { kind: "working", purpose });
     try {
       const r = await tagPhoto(
-        { image: blob.data, mime: blob.meta.mime, humanStatement: obs.humanStatement, privacyClass: obs.privacyClass, purpose },
-        { policy: this.snap.policy, uplink: this.snap.uplink, modelState: this.snap.modelState },
+        {
+          image: blob.data,
+          mime: blob.meta.mime,
+          humanStatement: obs.humanStatement,
+          privacyClass: obs.privacyClass,
+          purpose,
+        },
+        {
+          policy: this.snap.policy,
+          uplink: this.snap.uplink,
+          modelState: this.snap.modelState,
+        },
       );
-      await this.node.append('ai.suggestion', {
+      await this.node.append("ai.suggestion", {
         observationId: obs.observationId,
         purpose,
         route: r.route,
@@ -569,15 +741,28 @@ export class CommandNode {
         ...(r.repairs.length ? { repairs: r.repairs } : {}),
       });
       this.setAi(obs.observationId, null);
-      const where = obs.authorDeviceId === this.snap.deviceId ? 'own report' : `photo from ${obs.authorDeviceId}`;
-      this.log('ai', `${purpose === 'second_opinion' ? 'Second opinion' : 'Tagged'} ${where}: ${r.route} in ${r.latencyMs} ms`);
+      const where =
+        obs.authorDeviceId === this.snap.deviceId
+          ? "own report"
+          : `photo from ${obs.authorDeviceId}`;
+      this.log(
+        "ai",
+        `${purpose === "second_opinion" ? "Second opinion" : "Tagged"} ${where}: ${r.route} in ${r.latencyMs} ms`,
+      );
     } catch (err) {
       if (err instanceof NoRouteError) {
-        this.setAi(obs.observationId, { kind: 'waiting', reason: err.message });
-        if (manual) this.log('warn', `No route for ${obs.observationId}: ${err.message}`);
+        this.setAi(obs.observationId, { kind: "waiting", reason: err.message });
+        if (manual)
+          this.log("warn", `No route for ${obs.observationId}: ${err.message}`);
       } else {
-        this.setAi(obs.observationId, { kind: 'error', message: String((err as Error)?.message ?? err) });
-        this.log('warn', `AI request failed for ${obs.observationId}: ${String((err as Error)?.message ?? err)}`);
+        this.setAi(obs.observationId, {
+          kind: "error",
+          message: String((err as Error)?.message ?? err),
+        });
+        this.log(
+          "warn",
+          `AI request failed for ${obs.observationId}: ${String((err as Error)?.message ?? err)}`,
+        );
       }
     } finally {
       this.inFlight.delete(key);
@@ -594,22 +779,37 @@ export class CommandNode {
 
 function loadCommanderName(): string {
   try {
-    return localStorage.getItem('beacongrid.commander') ?? '';
+    return localStorage.getItem("beacongrid.commander") ?? "";
   } catch {
-    return '';
+    return "";
   }
 }
 
 /** Field photos are downscaled before they enter the journal: smaller mesh frames, same evidence. */
-async function downscale(file: File, maxSide = 1280): Promise<{ bytes: Uint8Array; mime: string }> {
+async function downscale(
+  file: File,
+  maxSide = 1280,
+): Promise<{ bytes: Uint8Array; mime: string }> {
   try {
     const bmp = await createImageBitmap(file);
     const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
-    const canvas = new OffscreenCanvas(Math.round(bmp.width * scale), Math.round(bmp.height * scale));
-    canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-    const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-    return { bytes: new Uint8Array(await out.arrayBuffer()), mime: 'image/jpeg' };
+    const canvas = new OffscreenCanvas(
+      Math.round(bmp.width * scale),
+      Math.round(bmp.height * scale),
+    );
+    canvas.getContext("2d")!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const out = await canvas.convertToBlob({
+      type: "image/jpeg",
+      quality: 0.85,
+    });
+    return {
+      bytes: new Uint8Array(await out.arrayBuffer()),
+      mime: "image/jpeg",
+    };
   } catch {
-    return { bytes: new Uint8Array(await file.arrayBuffer()), mime: file.type || 'image/jpeg' };
+    return {
+      bytes: new Uint8Array(await file.arrayBuffer()),
+      mime: file.type || "image/jpeg",
+    };
   }
 }

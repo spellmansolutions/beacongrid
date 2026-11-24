@@ -23,10 +23,10 @@ Work in progress. This section lists what exists in the repository today.
 | `apps/command-web` — Command web: mesh node, IndexedDB journal, map, queue, evidence inspector, AI Logic hybrid inference with route badges, cloud second opinion with disagreement flag, Firestore gateway, cross-report leads, human-approved tasks | Working against RadioSim and the live Firebase project; cloud route verified; Chrome on-device route coded, waiting on the model download |
 | `tools/radiosim/src/field-sim.ts` — simulated field device with no model | Working |
 | `fixtures/` — public-domain FEMA photos ([attribution](fixtures/ATTRIBUTION.md)) | 4 photos |
-| Firebase project `beacongrid-hybrid` (AI Logic with Gemini Developer API, App Check enforced, anonymous Auth, Firestore, Remote Config) | Live; Firestore rules (6 emulator tests) and Remote Config template deployed from `infra/firebase/` |
+| Firebase project `beacongrid-hybrid` (AI Logic with Gemini Developer API, App Check enforced, anonymous Auth, Firestore, Remote Config) | Live; Firestore rules (8 emulator tests) and Remote Config template deployed from `infra/firebase/` |
 | Hosted Command web: https://beacongrid-hybrid.web.app (Firebase Hosting; App Check via reCAPTCHA Enterprise) | Live; cloud sync, leads and AI Logic verified on the public URL. The simulated mesh needs RadioSim running locally |
-| `apps/field-ios` — SwiftUI field app: journal-first capture, Apple Foundation Models note structuring (on-device, `@Generable`), cloud Gemini via Firebase AI Logic on the same session API, person-related privacy gate, photo hand-off to the mesh, tasks inbox; `BeaconGridKit` Swift package (8 tests, verifies TypeScript-sealed envelopes) | Working in the iOS 27 Simulator: on-device structuring verified, joined the mesh, photo tagged by Command web and returned, cloud acceptance and task round trip verified |
-| `apps/field-android` — Kotlin/Compose field app: journal-first photo capture, Firebase AI Logic hybrid model (`OnDeviceConfig`, Gemini Nano status/download, route from `inferenceSource`), privacy gate, offline hand-off to the mesh, tasks; `:mesh` module (13 JVM tests, verifies TypeScript-sealed envelopes) | Working on emulators: cloud fallback verified, two emulators and the iOS Simulator converged; on-device Nano needs a supported phone (stretch S1) |
+| `apps/field-ios` — SwiftUI field app: journal-first capture, Apple Foundation Models note structuring (on-device, `@Generable`), cloud Gemini via Firebase AI Logic on the same session API, person-related privacy gate, photo hand-off to the mesh, tasks inbox; `BeaconGridKit` Swift package (11 tests, verifies TypeScript-sealed and -signed envelopes) | Working in the iOS 27 Simulator: on-device structuring verified, joined the mesh, photo tagged by Command web and returned, cloud acceptance and task round trip verified |
+| `apps/field-android` — Kotlin/Compose field app: journal-first photo capture, Firebase AI Logic hybrid model (`OnDeviceConfig`, Gemini Nano status/download, route from `inferenceSource`), privacy gate, offline hand-off to the mesh, tasks; `:mesh` module (17 JVM tests, verifies TypeScript-sealed and -signed envelopes) | Working on emulators: cloud fallback verified, two emulators and the iOS Simulator converged; on-device Nano needs a supported phone (stretch S1) |
 
 ## Run what exists
 
@@ -207,6 +207,25 @@ through intermediaries. Records relay any number of hops; a photo relays at most
 from its author (each announcement carries its hop count), so one 4 MB photo cannot flood a large
 mesh, and a photo that stops short reaches Command through the cloud instead. RadioSim stands in for
 the radio on emulators and simulators; it decides who is in range and drops everything else.
+
+### Signed events
+
+Each device signs the events it authors: ECDSA P-256 over the event's content hash, which already
+covers every other field. The key never leaves the device's key store: Android Keystore (StrongBox
+or the TEE on a phone; the emulator's keystore is software), the Secure Enclave on an iPhone (a
+Keychain software key in the Simulator), and a non-extractable WebCrypto key in Chrome. The
+signature carries its public key, so every hop verifies it without a key directory. A relay that
+alters an event and recomputes its hash is caught by the next honest device, which drops the event.
+
+A valid signature proves the event was not changed after signing. It does not prove who wrote it.
+Command binds keys to device ids on first use, across the whole journal, and flags two cases for a
+person to check, never resolving them itself: **Author key conflict** (one device id has used more
+than one key, so someone may be posing as that device) and **Signature missing** (an unsigned event
+from a device that signs its others). Unsigned events from older clients are still accepted and
+labelled as unsigned. To see a conflict, run a simulated device under a real device's id:
+`node tools/radiosim/src/field-sim.ts --id <android device id> --photo fixtures/photos/<file> --note "..."`.
+Firestore rules accept only the `es256:` signature form or none. P-256 replaces the Ed25519 the
+design first named, because it is the curve all three platforms keep in secure hardware.
 
 ## Licence
 

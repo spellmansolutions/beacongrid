@@ -39,6 +39,9 @@
     "recordedAt": { "type": "string", "format": "date-time" },
     "payload": { "type": "object" },
     "contentHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-    "signature": { "type": ["string", "null"] }
+    "signature": {
+      "description": "Optional author signature: \"es256:\" + base64url(65-byte uncompressed P-256 public key) + \".\" + base64url(64-byte r||s ECDSA-SHA256 signature over the UTF-8 contentHash). Null when unsigned.",
+      "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^es256:[A-Za-z0-9_-]{87}\\.[A-Za-z0-9_-]{86}$" }]
+    }
   }
 }

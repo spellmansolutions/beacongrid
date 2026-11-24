@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { createEnvelope, type EventType } from '@beacongrid/mesh-core';
+import { createEnvelope, signEnvelope, webCryptoSigner, type EventType } from '@beacongrid/mesh-core';
 import { doc, serverTimestamp, setDoc, getDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 
 const INC = 'demo-quake-001';
@@ -139,4 +139,13 @@ test('anyone signed in can start a demo run they alone command; nobody can take 
   // The creator can upload commander-only events.
   const t = await sealed('task.created', { taskId: 't1', description: 'Check the bridge', approvedBy: 'Sam' }, 'run-aaaaaaaa');
   await assertSucceeds(upload('alice', t, `incidents/run-aaaaaaaa/events/${t.eventId}`));
+});
+
+test('a signature, when present, must have the es256 wire form', async () => {
+  await join('alice', 'responder', 'field-code');
+  const signed = await signEnvelope(await sealed('observation.created', { observationId: 'obs-5', kind: 'note', humanStatement: 'x' }), await webCryptoSigner());
+  await assertSucceeds(upload('alice', signed));
+  const e = await sealed('observation.created', { observationId: 'obs-6', kind: 'note', humanStatement: 'x' });
+  await assertFails(upload('alice', { ...e, signature: 'x'.repeat(5000) }));
+  await assertFails(upload('alice', { ...e, signature: 'ed25519:abc' }));
 });

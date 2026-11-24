@@ -144,6 +144,7 @@ select, input[type='text'], textarea {
 .badge.cloud { background: var(--cloud-bg); color: var(--cloud); }
 .badge.warn { background: var(--warn-bg); color: var(--warn); }
 .badge.danger { background: var(--danger-bg); color: var(--danger); }
+.danger-text { color: var(--danger); font-weight: 600; }
 .badge.sim { background: var(--sim-bg); color: var(--sim); }
 .badge.neutral { background: var(--surface-2); color: var(--text-muted); }
 

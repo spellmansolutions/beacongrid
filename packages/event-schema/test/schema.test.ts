@@ -55,3 +55,10 @@ test('canonical JSON vectors: the contract Kotlin and Swift must reproduce byte 
     assert.equal(await sha256(v.canonical), v.sha256, v.name);
   }
 });
+
+test('signed fixture events satisfy the envelope schema, including the signature format', async () => {
+  const validate = ajv.compile(envelopeSchema);
+  const signed = JSON.parse(readFileSync(new URL('../fixtures/signed-events.json', import.meta.url), 'utf8'));
+  for (const e of signed.events) assert.ok(validate(e), JSON.stringify(validate.errors));
+  assert.equal(validate({ ...signed.events[0], signature: 'ed25519:whatever' }), false);
+});

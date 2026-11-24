@@ -32,6 +32,8 @@ class MeshNode(
   val store: JournalStore,
   private val wantBlobs: Boolean = true,
   private val photoHopBudget: Int = PHOTO_HOP_BUDGET,
+  /** Signs every event this node authors (S6). Without one, events go out unsigned. */
+  private val signer: EventSigner? = null,
 ) {
   private class PeerState(val link: PeerLink) {
     var info: PeerInfo? = null
@@ -62,7 +64,8 @@ class MeshNode(
   /** Author a new event: journal it durably, then offer it to every reachable peer. */
   @Synchronized
   fun append(eventType: String, payload: Map<String, Json>, occurredAt: Instant? = null): EventEnvelope {
-    val e = createEnvelope(incidentId, deviceId, eventType, payload, occurredAt)
+    val unsigned = createEnvelope(incidentId, deviceId, eventType, payload, occurredAt)
+    val e = signer?.let { unsigned.signedWith(it) } ?: unsigned
     store.putEvent(e)
     emit(MeshEvent.Event(e, null))
     forward(listOf(e), except = null)

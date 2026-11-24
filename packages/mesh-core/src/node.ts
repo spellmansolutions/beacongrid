@@ -1,5 +1,6 @@
 import { base64ToBytes, bytesToBase64, sha256 } from './canonical.ts';
 import { createEnvelope, verifyEnvelope } from './envelope.ts';
+import { signEnvelope, type EventSigner } from './signing.ts';
 import type { JournalStore } from './store.ts';
 import { PHOTO_HOP_BUDGET, PROTOCOL_VERSION } from './types.ts';
 import type {
@@ -23,6 +24,8 @@ export interface MeshNodeOptions {
   wantBlobs?: boolean;
   /** Radio hops a photo may travel from its author (default PHOTO_HOP_BUDGET). */
   photoHopBudget?: number;
+  /** Signs every event this node authors (S6). Without one, events go out unsigned. */
+  signer?: EventSigner;
   now?: () => Date;
 }
 
@@ -75,6 +78,7 @@ export class MeshNode {
   /** Hops from the author for photos received this session; photos already on disk count as 0. */
   private blobHops = new Map<string, number>();
   private now: () => Date;
+  private signer?: EventSigner;
   private peers = new Map<string, PeerState>();
   private chain: Promise<void> = Promise.resolve();
   private listeners: { [K in keyof MeshNodeEvents]: Set<MeshNodeEvents[K]> } = {
@@ -95,6 +99,7 @@ export class MeshNode {
     this.wantBlobs = opts.wantBlobs ?? true;
     this.hopBudget = opts.photoHopBudget ?? PHOTO_HOP_BUDGET;
     this.now = opts.now ?? (() => new Date());
+    this.signer = opts.signer;
   }
 
   // ---- public API --------------------------------------------------------
@@ -110,7 +115,7 @@ export class MeshNode {
     payload: Record<string, unknown>,
     opts: { occurredAt?: Date } = {},
   ): Promise<EventEnvelope> {
-    const env = await createEnvelope({
+    const unsigned = await createEnvelope({
       incidentId: this.incidentId,
       authorDeviceId: this.deviceId,
       eventType,
@@ -118,6 +123,7 @@ export class MeshNode {
       occurredAt: opts.occurredAt,
       now: this.now(),
     });
+    const env = this.signer ? await signEnvelope(unsigned, this.signer) : unsigned;
     await this.run(async () => {
       await this.store.putEvent(env);
       this.emit('event', env, null);

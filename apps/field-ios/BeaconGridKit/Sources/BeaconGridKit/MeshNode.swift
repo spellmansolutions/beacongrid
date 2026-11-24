@@ -34,6 +34,8 @@ public actor MeshNode {
   public nonisolated let store: any JournalStore
   private let wantBlobs: Bool
   private let hopBudget: Int
+  /// Signs every event this node authors (S6). Without one, events go out unsigned.
+  private let signer: (any EventSigner)?
   /// Hops from the author for photos received this session; photos already on disk count as 0.
   private var blobHops: [String: Int] = [:]
 
@@ -48,7 +50,7 @@ public actor MeshNode {
   private var listeners: [UUID: @Sendable (MeshEvent) -> Void] = [:]
   private let batchSize = 50
 
-  public init(deviceId: String, incidentId: String, role: Role, caps: ModelCaps, store: any JournalStore, wantBlobs: Bool = true, hopBudget: Int = photoHopBudget) {
+  public init(deviceId: String, incidentId: String, role: Role, caps: ModelCaps, store: any JournalStore, wantBlobs: Bool = true, hopBudget: Int = photoHopBudget, signer: (any EventSigner)? = nil) {
     self.deviceId = deviceId
     self.incidentId = incidentId
     self.role = role
@@ -56,6 +58,7 @@ public actor MeshNode {
     self.store = store
     self.wantBlobs = wantBlobs
     self.hopBudget = hopBudget
+    self.signer = signer
   }
 
   @discardableResult
@@ -74,7 +77,8 @@ public actor MeshNode {
   /// Author a new event: journal it durably, then offer it to every reachable peer.
   @discardableResult
   public func append(_ eventType: String, _ payload: [String: JSONValue], occurredAt: Date? = nil) async throws -> EventEnvelope {
-    let e = try createEnvelope(incidentId: incidentId, authorDeviceId: deviceId, eventType: eventType, payload: payload, occurredAt: occurredAt)
+    let unsigned = try createEnvelope(incidentId: incidentId, authorDeviceId: deviceId, eventType: eventType, payload: payload, occurredAt: occurredAt)
+    let e = try signer.map { try unsigned.signed(with: $0) } ?? unsigned
     _ = try await store.putEvent(e)
     emit(.event(e, from: nil))
     forward([e], except: nil)

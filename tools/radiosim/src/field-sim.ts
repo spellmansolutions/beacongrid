@@ -5,14 +5,17 @@
  *
  *   node tools/radiosim/src/field-sim.ts --photo fixtures/photos/street-flooded.jpg \
  *        --note "Street flooded past the kerb" [--id field-sim-1] [--url ws://127.0.0.1:8787]
- *        [--wait 180] [--confirm] [--stay 120]
+ *        [--wait 180] [--confirm] [--stay 120] [--unsigned]
  *
  * --stay keeps the device on air after its suggestion arrives, so it can receive and
  * acknowledge tasks (task.status) and hear that its records reached the cloud.
+ *
+ * Each run signs with a fresh key (S6). --unsigned plays an older client. Reusing another
+ * device's --id shows impersonation: HQ sees that id under two keys and flags a key conflict.
  */
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { MemoryStore, MeshNode, ulid } from '@beacongrid/mesh-core';
+import { MemoryStore, MeshNode, ulid, webCryptoSigner } from '@beacongrid/mesh-core';
 import type { AiObservationOutput } from '@beacongrid/mesh-core';
 import { connectRadioSim } from '@beacongrid/mesh-core/radiosim';
 
@@ -27,6 +30,7 @@ const { values: args } = parseArgs({
     wait: { type: 'string', default: '180' },
     confirm: { type: 'boolean', default: false },
     stay: { type: 'string', default: '0' },
+    unsigned: { type: 'boolean', default: false },
     lat: { type: 'string', default: String(37.7749 + (Math.random() - 0.5) * 0.01) },
     lon: { type: 'string', default: String(-122.4194 + (Math.random() - 0.5) * 0.01) },
   },
@@ -44,7 +48,8 @@ const incidentId =
     .then((s: { incidentId?: string | null }) => s.incidentId)
     .catch(() => null)) ?? 'demo-quake-001');
 log(`incident ${incidentId}`);
-const node = new MeshNode({ deviceId: args.id!, incidentId, role: 'responder', caps: 'none', store: new MemoryStore() });
+const signer = args.unsigned ? undefined : await webCryptoSigner();
+const node = new MeshNode({ deviceId: args.id!, incidentId, role: 'responder', caps: 'none', store: new MemoryStore(), signer });
 const observationId = `obs-${ulid(Date.now()).slice(-10).toLowerCase()}`;
 
 node.on('peers', (peers) => log(`peers in range: ${peers.map((p) => `${p.deviceId}(${p.caps})`).join(', ') || 'none'}`));

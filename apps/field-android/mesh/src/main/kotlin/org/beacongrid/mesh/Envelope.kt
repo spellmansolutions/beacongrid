@@ -96,7 +96,10 @@ fun verifyEnvelope(e: EventEnvelope, incidentId: String): EnvelopeCheck {
   if (e.incidentId != incidentId) return EnvelopeCheck.Rejected("wrong incident")
   if (e.authorDeviceId.isEmpty()) return EnvelopeCheck.Rejected("missing author")
   val expected = try { e.computeContentHash() } catch (_: CanonicalException) { return EnvelopeCheck.Rejected("not canonicalisable") }
-  return if (expected == e.contentHash) EnvelopeCheck.Ok else EnvelopeCheck.Rejected("contentHash mismatch")
+  if (expected != e.contentHash) return EnvelopeCheck.Rejected("contentHash mismatch")
+  // Unsigned is accepted (older clients, seed data) and flagged at HQ; a present signature must be valid.
+  if (e.signature != null && !verifySignature(e)) return EnvelopeCheck.Rejected("bad signature")
+  return EnvelopeCheck.Ok
 }
 
 private const val CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

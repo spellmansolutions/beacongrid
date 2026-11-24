@@ -328,6 +328,7 @@ private fun StatusTab(vm: FieldViewModel, s: UiState) {
   Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     Text("Device ${s.deviceId}", style = MaterialTheme.typography.titleMedium)
     Text("Incident ${s.incidentId}")
+    Text(if (s.keyProtection == "none") "Reports are not signed (no device key)" else "Reports signed with a device key (${s.keyProtection})")
     Text(s.model.label)
     if (s.model == FieldAI.ModelState.DOWNLOADABLE) Button(onClick = { vm.downloadModel() }, enabled = s.downloadProgress == null) { Text("Download Gemini Nano") }
     Text("Uplink: ${if (s.uplink) "online" else "offline"}")

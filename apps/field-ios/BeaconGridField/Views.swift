@@ -312,6 +312,7 @@ struct StatusView: View {
       Section("This device") {
         LabeledContent("Device", value: model.deviceId)
         LabeledContent("Incident", value: model.incidentId)
+        LabeledContent("Signing key", value: model.keyProtection)
         LabeledContent("On-device model", value: model.modelAvailability.text)
         LabeledContent("Uplink", value: model.uplink ? "online" : "offline")
       }

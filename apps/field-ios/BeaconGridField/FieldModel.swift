@@ -46,11 +46,16 @@ final class FieldModel {
 
   private var store: FileStore!
   private var node: MeshNode!
+  private let signer = DeviceKey.signer()
+  /// Where this device's event-signing key lives, or "none" if events go out unsigned.
+  var keyProtection: String { signer == nil ? "none" : DeviceKey.protection }
   private var transport: RadioSimTransport?
   private let pathMonitor = NWPathMonitor()
   private var refreshQueued = false
   private var monitoring = false
   private var autoReported = false
+  /** Set once RadioSim has said which demo run is live, so a scripted report lands in it. */
+  private var runKnown = false
 
   init() {
     let defaults = UserDefaults.standard
@@ -97,6 +102,8 @@ final class FieldModel {
       let env = ProcessInfo.processInfo.environment
       if let note = env["BEACONGRID_AUTOREPORT"], !autoReported {
         autoReported = true
+        // File it in the run RadioSim is on, not the one this phone last used (up to 10 s).
+        for _ in 0..<40 where !runKnown { try? await Task.sleep(for: .milliseconds(250)) }
         let photo = env["BEACONGRID_AUTOREPORT_PHOTO"].flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
         let at = env["BEACONGRID_AUTOREPORT_LAT"].flatMap(Double.init).flatMap { lat in env["BEACONGRID_AUTOREPORT_LON"].flatMap(Double.init).map { (lat: lat, lon: $0) } }
         await saveReport(note: note, personRelated: env["BEACONGRID_AUTOREPORT_PERSON"] == "1", photo: photo, at: at)
@@ -120,7 +127,7 @@ final class FieldModel {
   private func makeNode() {
     node = MeshNode(
       deviceId: deviceId, incidentId: incidentId, role: .responder,
-      caps: modelAvailability.isAvailable ? .text : .none, store: store)
+      caps: modelAvailability.isAvailable ? .text : .none, store: store, signer: signer)
     Task {
       await node.on { [weak self] e in
         Task { @MainActor in self?.handle(e) }
@@ -146,7 +153,14 @@ final class FieldModel {
   }
 
   private func env(_ on: Bool, run: String?) {
-    if let run, run != incidentId { Task { await switchIncident(run) } }
+    if let run, run != incidentId {
+      Task {
+        await switchIncident(run)
+        runKnown = true
+      }
+    } else {
+      runKnown = true
+    }
     if on != simUplink { say(on ? "Uplink restored (RadioSim)" : "Uplink cut (RadioSim)") }
     simUplink = on
     if on { Task { await retryUntagged() } }

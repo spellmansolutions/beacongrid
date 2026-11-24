@@ -2,6 +2,7 @@ import { canonicalJson, sha256 } from './canonical.ts';
 import { SCHEMA_VERSION } from './types.ts';
 import type { EventEnvelope, EventType } from './types.ts';
 import { ulid } from './ulid.ts';
+import { verifySignature } from './signing.ts';
 
 export type UnsealedEnvelope = Omit<EventEnvelope, 'contentHash' | 'signature'>;
 
@@ -62,5 +63,10 @@ export async function verifyEnvelope(e: unknown, incidentId: string): Promise<En
     return { ok: false, reason: `not canonicalisable: ${(err as Error).message}` };
   }
   if (env.contentHash !== expected) return { ok: false, reason: 'contentHash mismatch' };
+  // Unsigned events are accepted (older clients, seed data) and flagged at HQ. A signature that
+  // is present must be valid: a forged or altered event stops at the first honest hop.
+  if (env.signature !== null && env.signature !== undefined && !(await verifySignature(env as EventEnvelope))) {
+    return { ok: false, reason: 'bad signature' };
+  }
   return { ok: true };
 }

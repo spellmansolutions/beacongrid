@@ -1,10 +1,34 @@
-import { PHOTO_HOP_BUDGET, type ObservationView, type SuggestionView } from '@beacongrid/mesh-core';
-import { useEffect, useState } from 'react';
-import { ACCESS_STATES, AI_CATEGORIES, AI_TAGS, LIMITS } from '../ai/contract.ts';
-import type { CommandNode, Snapshot } from '../state/commandNode.ts';
-import { label, obsTitle, primarySuggestion, RouteBadge, time } from './format.tsx';
+import {
+  PHOTO_HOP_BUDGET,
+  type ObservationView,
+  type Provenance,
+  type SuggestionView,
+} from "@beacongrid/mesh-core";
+import { useEffect, useState } from "react";
+import {
+  ACCESS_STATES,
+  AI_CATEGORIES,
+  AI_TAGS,
+  LIMITS,
+} from "../ai/contract.ts";
+import type { CommandNode, Snapshot } from "../state/commandNode.ts";
+import {
+  label,
+  obsTitle,
+  primarySuggestion,
+  RouteBadge,
+  time,
+} from "./format.tsx";
 
-function Photo({ node, hash, present }: { node: CommandNode; hash?: string; present: boolean }) {
+function Photo({
+  node,
+  hash,
+  present,
+}: {
+  node: CommandNode;
+  hash?: string;
+  present: boolean;
+}) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     setUrl(null);
@@ -14,25 +38,34 @@ function Photo({ node, hash, present }: { node: CommandNode; hash?: string; pres
   if (!url)
     return (
       <div className="photo-missing">
-        The record arrived first. The photo is still crossing the mesh; it follows when the link allows.
+        The record arrived first. The photo is still crossing the mesh; it
+        follows when the link allows.
       </div>
     );
   return <img src={url} alt="Field photo attached to this observation" />;
 }
 
 function Suggestion({ s, snap }: { s: SuggestionView; snap: Snapshot }) {
-  const by = s.inferredByDeviceId === snap.deviceId ? 'this station' : s.inferredByDeviceId;
+  const by =
+    s.inferredByDeviceId === snap.deviceId
+      ? "this station"
+      : s.inferredByDeviceId;
   return (
     <div className="suggestion">
       <header>
-        <strong>{s.purpose === 'second_opinion' ? 'Cloud second opinion' : 'AI suggestion'}</strong>
+        <strong>
+          {s.purpose === "second_opinion"
+            ? "Cloud second opinion"
+            : "AI suggestion"}
+        </strong>
         <RouteBadge route={s.route} model={s.model} by={by} />
         <small>
           {s.promptVersion} · {time(s.at)}
         </small>
       </header>
       <div>
-        <strong>{label(s.output.category)}</strong> · access {s.output.accessState}
+        <strong>{label(s.output.category)}</strong> · access{" "}
+        {s.output.accessState}
       </div>
       <div className="tags">
         {s.output.tags.map((t) => (
@@ -41,31 +74,64 @@ function Suggestion({ s, snap }: { s: SuggestionView; snap: Snapshot }) {
           </span>
         ))}
       </div>
-      {s.output.summary && <p style={{ margin: '0.35rem 0 0' }}>{s.output.summary}</p>}
+      {s.output.summary && (
+        <p style={{ margin: "0.35rem 0 0" }}>{s.output.summary}</p>
+      )}
       {(s.output.needsHumanReview || s.output.mentionsPerson) && (
-        <div className="tags" style={{ marginTop: '0.35rem' }}>
-          {s.output.needsHumanReview && <span className="badge warn">Model unsure</span>}
-          {s.output.mentionsPerson && <span className="badge warn">Mentions a person</span>}
+        <div className="tags" style={{ marginTop: "0.35rem" }}>
+          {s.output.needsHumanReview && (
+            <span className="badge warn">Model unsure</span>
+          )}
+          {s.output.mentionsPerson && (
+            <span className="badge warn">Mentions a person</span>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function ConfirmForm({ obs, node, onDone }: { obs: ObservationView; node: CommandNode; onDone: () => void }) {
+function ConfirmForm({
+  obs,
+  node,
+  onDone,
+}: {
+  obs: ObservationView;
+  node: CommandNode;
+  onDone: () => void;
+}) {
   const s = primarySuggestion(obs);
-  const [category, setCategory] = useState(s?.output.category ?? 'general_observation');
+  const [category, setCategory] = useState(
+    s?.output.category ?? "general_observation",
+  );
   const [tags, setTags] = useState<string[]>(s?.output.tags ?? []);
-  const [accessState, setAccess] = useState<string>(s?.output.accessState ?? 'unknown');
-  const [summary, setSummary] = useState(s?.output.summary ?? obs.humanStatement);
+  const [accessState, setAccess] = useState<string>(
+    s?.output.accessState ?? "unknown",
+  );
+  const [summary, setSummary] = useState(
+    s?.output.summary ?? obs.humanStatement,
+  );
   const toggle = (t: string) =>
-    setTags((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : cur.length < LIMITS.maxTags ? [...cur, t] : cur));
+    setTags((cur) =>
+      cur.includes(t)
+        ? cur.filter((x) => x !== t)
+        : cur.length < LIMITS.maxTags
+          ? [...cur, t]
+          : cur,
+    );
   return (
     <form
       className="form-grid"
       onSubmit={(e) => {
         e.preventDefault();
-        void node.confirm(obs, 'edited', { category, tags, accessState, summary: summary.slice(0, LIMITS.maxSummaryChars) }).then(onDone);
+        void node
+          .confirm(obs, "edited", {
+            category,
+            tags,
+            accessState,
+            summary: summary.slice(0, LIMITS.maxSummaryChars),
+          })
+          .then(onDone);
       }}
     >
       <label>
@@ -82,7 +148,12 @@ function ConfirmForm({ obs, node, onDone }: { obs: ObservationView; node: Comman
         <legend>Tags (up to {LIMITS.maxTags})</legend>
         {AI_TAGS.map((t) => (
           <label key={t}>
-            <input type="checkbox" checked={tags.includes(t)} onChange={() => toggle(t)} /> {label(t)}
+            <input
+              type="checkbox"
+              checked={tags.includes(t)}
+              onChange={() => toggle(t)}
+            />{" "}
+            {label(t)}
           </label>
         ))}
       </fieldset>
@@ -96,7 +167,12 @@ function ConfirmForm({ obs, node, onDone }: { obs: ObservationView; node: Comman
       </label>
       <label>
         Summary
-        <input type="text" maxLength={LIMITS.maxSummaryChars} value={summary} onChange={(e) => setSummary(e.target.value)} />
+        <input
+          type="text"
+          maxLength={LIMITS.maxSummaryChars}
+          value={summary}
+          onChange={(e) => setSummary(e.target.value)}
+        />
       </label>
       <div className="actions">
         <button className="primary" type="submit">
@@ -110,7 +186,15 @@ function ConfirmForm({ obs, node, onDone }: { obs: ObservationView; node: Comman
   );
 }
 
-export function Inspector({ obs, snap, node }: { obs: ObservationView | null; snap: Snapshot; node: CommandNode }) {
+export function Inspector({
+  obs,
+  snap,
+  node,
+}: {
+  obs: ObservationView | null;
+  snap: Snapshot;
+  node: CommandNode;
+}) {
   const [editing, setEditing] = useState(false);
   useEffect(() => setEditing(false), [obs?.observationId]);
 
@@ -118,7 +202,10 @@ export function Inspector({ obs, snap, node }: { obs: ObservationView | null; sn
     return (
       <section className="panel inspector" aria-labelledby="insp-h">
         <h2 id="insp-h">Evidence</h2>
-        <p className="muted">Select an observation to see its photo, both timestamps and every AI answer with its route.</p>
+        <p className="muted">
+          Select an observation to see its photo, both timestamps and every AI
+          answer with its route.
+        </p>
       </section>
     );
 
@@ -127,7 +214,7 @@ export function Inspector({ obs, snap, node }: { obs: ObservationView | null; sn
   const hash = obs.evidenceHashes[0];
   const received = snap.receivedAt.get(obs.createdEventId);
   const acks = snap.acks.get(obs.createdEventId) ?? [];
-  const hasSecond = obs.suggestions.some((x) => x.purpose === 'second_opinion');
+  const hasSecond = obs.suggestions.some((x) => x.purpose === "second_opinion");
 
   return (
     <section className="panel inspector" aria-labelledby="insp-h">
@@ -135,46 +222,82 @@ export function Inspector({ obs, snap, node }: { obs: ObservationView | null; sn
       <Photo node={node} hash={hash} present={!!hash && snap.blobs.has(hash)} />
       <dl className="facts">
         <dt>Responder said</dt>
-        <dd>{obs.humanStatement || '—'}</dd>
+        <dd>{obs.humanStatement || "—"}</dd>
         <dt>Author</dt>
-        <dd>{obs.authorDeviceId === snap.deviceId ? 'this station' : obs.authorDeviceId}</dd>
+        <dd>
+          {obs.authorDeviceId === snap.deviceId
+            ? "this station"
+            : obs.authorDeviceId}
+        </dd>
+        <dt>Signature</dt>
+        <dd>
+          <ProvenanceText p={snap.provenance.get(obs.createdEventId)} />
+        </dd>
         <dt>Happened</dt>
         <dd>{time(obs.occurredAt)} (author's clock)</dd>
         <dt>Received here</dt>
-        <dd>{received ? time(received) : obs.authorDeviceId === snap.deviceId ? 'authored here' : 'before this session'}</dd>
+        <dd>
+          {received
+            ? time(received)
+            : obs.authorDeviceId === snap.deviceId
+              ? "authored here"
+              : "before this session"}
+        </dd>
         <dt>Delivery</dt>
         <dd>
           {obs.cloudAccepted
-            ? 'cloud accepted'
+            ? "cloud accepted"
             : obs.authorDeviceId !== snap.deviceId
-              ? 'received over the mesh; not yet in the cloud'
+              ? "received over the mesh; not yet in the cloud"
               : acks.length
-                ? `held by ${acks.length} peer${acks.length > 1 ? 's' : ''}`
-                : 'this device only'}
+                ? `held by ${acks.length} peer${acks.length > 1 ? "s" : ""}`
+                : "this device only"}
         </dd>
-        {hash && snap.blobs.has(hash) && obs.authorDeviceId !== snap.deviceId && node.photoHops(hash) > 0 && (
-          <>
-            <dt>Photo route</dt>
-            <dd>
-              {node.photoHops(hash)} radio hop{node.photoHops(hash) === 1 ? '' : 's'} from the author (photos travel at most{' '}
-              {PHOTO_HOP_BUDGET}; records go any distance)
-            </dd>
-          </>
-        )}
+        {hash &&
+          snap.blobs.has(hash) &&
+          obs.authorDeviceId !== snap.deviceId &&
+          node.photoHops(hash) > 0 && (
+            <>
+              <dt>Photo route</dt>
+              <dd>
+                {node.photoHops(hash)} radio hop
+                {node.photoHops(hash) === 1 ? "" : "s"} from the author (photos
+                travel at most {PHOTO_HOP_BUDGET}; records go any distance)
+              </dd>
+            </>
+          )}
         <dt>Location</dt>
-        <dd>{obs.location ? `${obs.location.simulated ? 'simulated, ' : ''}±${obs.location.accuracyM} m` : 'none'}</dd>
+        <dd>
+          {obs.location
+            ? `${obs.location.simulated ? "simulated, " : ""}±${obs.location.accuracyM} m`
+            : "none"}
+        </dd>
         <dt>Privacy</dt>
-        <dd>{obs.privacyClass === 'person_related' ? 'person-related: on-device only' : 'general'}</dd>
+        <dd>
+          {obs.privacyClass === "person_related"
+            ? "person-related: on-device only"
+            : "general"}
+        </dd>
       </dl>
 
       {obs.aiDisagreement && (
         <div className="flag" role="alert">
-          The cloud second opinion disagrees with the first answer. A person should look at the photo.
+          The cloud second opinion disagrees with the first answer. A person
+          should look at the photo.
         </div>
       )}
-      {ai?.kind === 'working' && <p className="muted">Asking the model ({ai.purpose === 'second_opinion' ? 'cloud' : 'on-device first'})…</p>}
-      {ai?.kind === 'waiting' && <p className="badge warn">Waiting: {ai.reason}</p>}
-      {ai?.kind === 'error' && <p className="flag">AI request failed: {ai.message}</p>}
+      {ai?.kind === "working" && (
+        <p className="muted">
+          Asking the model (
+          {ai.purpose === "second_opinion" ? "cloud" : "on-device first"})…
+        </p>
+      )}
+      {ai?.kind === "waiting" && (
+        <p className="badge warn">Waiting: {ai.reason}</p>
+      )}
+      {ai?.kind === "error" && (
+        <p className="flag">AI request failed: {ai.message}</p>
+      )}
 
       {obs.suggestions.map((x) => (
         <Suggestion key={x.eventId} s={x} snap={snap} />
@@ -186,11 +309,15 @@ export function Inspector({ obs, snap, node }: { obs: ObservationView | null; sn
             <strong>Confirmed by a person</strong>
             <span className="badge ondevice">{obs.confirmed.disposition}</span>
             <small>
-              {obs.confirmed.byDeviceId === snap.deviceId ? 'this station' : obs.confirmed.byDeviceId} · {time(obs.confirmed.at)}
+              {obs.confirmed.byDeviceId === snap.deviceId
+                ? "this station"
+                : obs.confirmed.byDeviceId}{" "}
+              · {time(obs.confirmed.at)}
             </small>
           </header>
           <div>
-            <strong>{label(obs.confirmed.category)}</strong> · access {obs.confirmed.accessState}
+            <strong>{label(obs.confirmed.category)}</strong> · access{" "}
+            {obs.confirmed.accessState}
           </div>
           <div className="tags">
             {obs.confirmed.tags.map((t) => (
@@ -199,7 +326,9 @@ export function Inspector({ obs, snap, node }: { obs: ObservationView | null; sn
               </span>
             ))}
           </div>
-          {obs.confirmed.summary && <p style={{ margin: '0.35rem 0 0' }}>{obs.confirmed.summary}</p>}
+          {obs.confirmed.summary && (
+            <p style={{ margin: "0.35rem 0 0" }}>{obs.confirmed.summary}</p>
+          )}
         </div>
       ) : editing ? (
         <ConfirmForm obs={obs} node={node} onDone={() => setEditing(false)} />
@@ -209,7 +338,7 @@ export function Inspector({ obs, snap, node }: { obs: ObservationView | null; sn
             <button
               className="primary"
               onClick={() =>
-                void node.confirm(obs, 'accepted', {
+                void node.confirm(obs, "accepted", {
                   category: s.output.category,
                   tags: s.output.tags,
                   accessState: s.output.accessState,
@@ -220,21 +349,64 @@ export function Inspector({ obs, snap, node }: { obs: ObservationView | null; sn
               Accept suggestion
             </button>
           )}
-          <button onClick={() => setEditing(true)}>{s ? 'Edit, then confirm' : 'Confirm manually'}</button>
-          {obs.kind === 'photo' && !s && <button onClick={() => void node.retag(obs)}>Retry AI</button>}
-        </div>
-      )}
-      {obs.kind === 'photo' && s && !hasSecond && obs.privacyClass === 'general' && (
-        <div className="actions">
-          <button onClick={() => void node.secondOpinion(obs)} disabled={!snap.uplink}>
-            Cloud second opinion
+          <button onClick={() => setEditing(true)}>
+            {s ? "Edit, then confirm" : "Confirm manually"}
           </button>
-          {!snap.uplink && <small>Needs the uplink</small>}
+          {obs.kind === "photo" && !s && (
+            <button onClick={() => void node.retag(obs)}>Retry AI</button>
+          )}
         </div>
       )}
-      <p className="muted" style={{ marginTop: '0.75rem' }}>
-        AI suggests; a person confirms. AI never changes what a responder said and never dispatches a task.
+      {obs.kind === "photo" &&
+        s &&
+        !hasSecond &&
+        obs.privacyClass === "general" && (
+          <div className="actions">
+            <button
+              onClick={() => void node.secondOpinion(obs)}
+              disabled={!snap.uplink}
+            >
+              Cloud second opinion
+            </button>
+            {!snap.uplink && <small>Needs the uplink</small>}
+          </div>
+        )}
+      <p className="muted" style={{ marginTop: "0.75rem" }}>
+        AI suggests; a person confirms. AI never changes what a responder said
+        and never dispatches a task.
       </p>
     </section>
   );
+}
+
+function ProvenanceText({
+  p,
+}: {
+  p: { status: Provenance; keyId?: string } | undefined;
+}) {
+  if (!p) return <>checking…</>;
+  switch (p.status) {
+    case "signed":
+      return (
+        <>
+          valid, device key {p.keyId}, the only key this device id has used
+        </>
+      );
+    case "unsigned":
+      return <>none (an older app version); the content hash still checks</>;
+    case "stripped":
+      return (
+        <span className="danger-text">
+          missing, though this device signs its other reports: check with the
+          author
+        </span>
+      );
+    case "key-conflict":
+      return (
+        <span className="danger-text">
+          valid for key {p.keyId}, but this device id has used more than one
+          key: someone may be posing as it
+        </span>
+      );
+  }
 }

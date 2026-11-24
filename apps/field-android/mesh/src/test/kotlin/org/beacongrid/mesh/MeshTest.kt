@@ -144,3 +144,48 @@ class MeshTest {
     assertNull(projectIncident(listOf(unapproved)).tasks["t2"], "AI can never dispatch")
   }
 }
+
+class SigningTest {
+  private fun softwareSigner(): EventSigner {
+    val g = java.security.KeyPairGenerator.getInstance("EC")
+    g.initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+    val kp = g.generateKeyPair()
+    return jcaSigner(kp.private, kp.public)
+  }
+
+  @Test fun `signatures made in TypeScript verify in Kotlin and a re-hashed forgery is rejected`() {
+    val f = fixture("signed-events.json")
+    val incident = f["incidentId"]!!.string!!
+    val events = f["events"]!!.list!!.map { EventEnvelope.fromJson(it)!! }
+    assertEquals(4, events.size)
+    events.forEach {
+      assertTrue(verifySignature(it), it.eventType)
+      assertEquals(EnvelopeCheck.Ok, verifyEnvelope(it, incident))
+    }
+    val forged = EventEnvelope.fromJson(f["forged"]!!)!!
+    assertEquals(forged.computeContentHash(), forged.contentHash, "the forger fixed up the hash")
+    assertEquals(EnvelopeCheck.Rejected("bad signature"), verifyEnvelope(forged, incident))
+  }
+
+  @Test fun `kotlin signs in the shared wire format and its node signs what it authors`() {
+    val signer = softwareSigner()
+    val node = MeshNode("android-sig", "demo-quake-001", "responder", "none", MemoryStore(), signer = signer)
+    val e = node.append("observation.created", mapOf("observationId" to Json.of("o1"), "humanStatement" to Json.of("Bridge out")))
+    assertTrue(Regex("^es256:[A-Za-z0-9_-]{87}\\.[A-Za-z0-9_-]{86}$").matches(e.signature!!))
+    assertTrue(verifySignature(e))
+    val back = EventEnvelope.fromJson(Json.parse(e.toJson().toJsonString()))!!
+    assertEquals(EnvelopeCheck.Ok, verifyEnvelope(back, "demo-quake-001"))
+    val altered = back.copy(payload = back.payload + ("humanStatement" to Json.of("Bridge fine"))).let { it.copy(contentHash = it.computeContentHash()) }
+    assertEquals(EnvelopeCheck.Rejected("bad signature"), verifyEnvelope(altered, "demo-quake-001"))
+    assertEquals(EnvelopeCheck.Rejected("bad signature"), verifyEnvelope(back.copy(signature = "es256:abc.def"), "demo-quake-001"))
+  }
+
+  @Test fun `DER and raw signature encodings round trip, including high-bit and short integers`() {
+    repeat(200) {
+      val raw = ByteArray(64).also { java.security.SecureRandom().nextBytes(it) }
+      if (it % 3 == 0) { raw[0] = 0; raw[1] = 0 }
+      if (it % 5 == 0) raw[32] = 0x80.toByte()
+      assertTrue(raw.contentEquals(derToRaw(rawToDer(raw))))
+    }
+  }
+}
