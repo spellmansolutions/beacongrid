@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,6 +86,8 @@ import org.beacongrid.field.ui.ledgerFieldColors
 import org.beacongrid.mesh.AiOutput
 import org.beacongrid.mesh.DeliveryState
 import org.beacongrid.mesh.FieldObservation
+import org.beacongrid.mesh.FieldTask
+import org.beacongrid.mesh.TASK_OUTCOMES
 import org.beacongrid.mesh.MAX_DEVICE_NAME
 import org.beacongrid.mesh.Taxonomy
 import org.beacongrid.mesh.cleanDeviceName
@@ -138,6 +141,7 @@ fun FieldScreen(vm: FieldViewModel) {
   val s by vm.state.collectAsStateWithLifecycle()
   var tab by rememberSaveable { mutableStateOf(0) }
   val openTasks = s.myTasks.count { it.status == "open" }
+  val urgentPlaces = s.urgentPlacesNear
   val unread = s.unreadMessages
   val l = Ledger.colors
   // Broadcasts expire on the clock, not on an event: re-check every 30 s.
@@ -146,7 +150,7 @@ fun FieldScreen(vm: FieldViewModel) {
   val tabs = listOf(
     TabSpec("Report"),
     TabSpec("Journal"),
-    if (openTasks > 0) TabSpec("Tasks $openTasks", "Tasks, $openTasks open") else TabSpec("Tasks"),
+    tasksTab(openTasks, urgentPlaces),
     if (unread > 0) TabSpec("Chat $unread", "Chat, $unread unread") else TabSpec("Chat"),
     TabSpec("Status"),
   )
@@ -163,7 +167,7 @@ fun FieldScreen(vm: FieldViewModel) {
       when (tab) {
         0 -> CaptureTab(vm, s)
         1 -> JournalTab(vm, s)
-        2 -> TasksTab(vm, s)
+        2 -> TasksTab(vm, s, now)
         CHAT_TAB -> ChatTab(vm, s, broadcasts)
         else -> StatusTab(vm, s)
       }
@@ -223,6 +227,18 @@ private const val CHAT_TAB = 3
 
 /** A bottom tab: its label, and a fuller spoken description when the label carries a count. */
 private data class TabSpec(val label: String, val description: String? = null)
+
+/** "Tasks 2 ⚠1": open tasks, then urgent place notes within 500 m (the symbol, not a colour, marks them). */
+private fun tasksTab(open: Int, urgentPlaces: Int): TabSpec {
+  if (open == 0 && urgentPlaces == 0) return TabSpec("Tasks")
+  val label = listOfNotNull("Tasks", open.takeIf { it > 0 }?.toString(), urgentPlaces.takeIf { it > 0 }?.let { "⚠$it" }).joinToString(" ")
+  val desc = listOfNotNull(
+    "Tasks",
+    open.takeIf { it > 0 }?.let { "$it open" },
+    urgentPlaces.takeIf { it > 0 }?.let { "$it urgent place note${if (it > 1) "s" else ""} nearby" },
+  ).joinToString(", ")
+  return TabSpec(label, desc)
+}
 
 /** Bottom tabs as in the mockup: text tabs on `surface` under a 2 dp ink rule; the active one bold with a 3 dp accent bar on top. */
 @Composable
@@ -542,6 +558,12 @@ private fun ReportCard(vm: FieldViewModel, s: UiState, o: FieldObservation) {
     if (o.confirmed == null && edit != null) {
       EditOutput(edit, onChange = { editing = it }, onSave = { vm.confirm(o, it, "edited"); editing = null }, onCancel = { editing = null })
     }
+    o.taskId?.let { id -> MonoText("Report-back on task: ${s.view.tasks[id]?.description?.take(60) ?: id}", caps = false) }
+    if (o.followUpIds.isNotEmpty()) {
+      MonoText("Followed up by ${o.followUpIds.size} report-back${if (o.followUpIds.size > 1) "s" else ""}", caps = false)
+    }
+    LedgerRule(l.rule)
+    CommentThread(vm, s, "observation", o.observationId)
   }
 }
 
@@ -590,29 +612,131 @@ private fun EditOutput(o: AiOutput, onChange: (AiOutput) -> Unit, onSave: (AiOut
 }
 
 @Composable
-private fun TasksTab(vm: FieldViewModel, s: UiState) {
+private fun TasksTab(vm: FieldViewModel, s: UiState, now: Instant) {
   val l = Ledger.colors
-  if (s.myTasks.isEmpty()) {
-    Text("No tasks. Tasks arrive over the mesh only after a named commander approves them.", Modifier.padding(16.dp))
-    return
-  }
+  // The task whose report-back form is open.
+  var reporting by rememberSaveable { mutableStateOf<String?>(null) }
+  // Edit / Retake / Cancel from a report-back's review: reopen that task's form.
+  LaunchedEffect(s.reportBackRestore) { s.reportBackRestore?.reportBack?.let { reporting = it.taskId } }
+  val pre = s.preSend?.takeIf { it.draft.reportBack != null }
   LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    if (pre != null) {
+      item(key = "presend") {
+        when (pre) {
+          is PreSendState.Checking -> CheckingCard(pre, onSkip = { vm.skipCheck() })
+          is PreSendState.Review -> ReviewCard(pre, onAction = { vm.resolveReview(it) })
+        }
+      }
+    }
+    if (s.myTasks.isEmpty()) {
+      item(key = "empty") { Text("No tasks. Tasks arrive over the mesh only after a named commander approves them.") }
+    }
     items(s.myTasks, key = { it.taskId }) { t ->
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val active = t.status == "acknowledged" || t.status == "in_progress"
         val actions = buildList {
           if (t.status == "open") add(LedgerAction("Acknowledge", primary = true) { vm.setTask(t, "acknowledged") })
-          if (t.status == "acknowledged" || t.status == "in_progress") {
-            add(LedgerAction("Done", primary = true) { vm.setTask(t, "done") })
-            add(LedgerAction("Unable") { vm.setTask(t, "unable") })
-          }
+          if (active && reporting != t.taskId) add(LedgerAction("Report back", primary = true, enabled = s.preSend == null) { reporting = t.taskId })
           add(LedgerAction("Brief me", enabled = s.briefs[t.taskId] != BriefState.Working) { vm.briefTask(t) })
         }
         LedgerCard(header = "Task · ${t.status.replace('_', ' ')}", actions = actions) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            LedgerBadge(t.kind.replace('_', ' '), l.ink)
+          }
           Text(t.description, style = MaterialTheme.typography.titleMedium)
           Text("Approved by ${t.approvedBy} · ${t.status.replace('_', ' ')}", style = MaterialTheme.typography.bodySmall, color = l.muted)
+          t.outcome?.let { o ->
+            Text(
+              "Report-back: ${o.outcome.replace('_', ' ')}${if (o.note.isNotBlank()) " · ${o.note}" else ""}",
+              style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            )
+            MonoText("${s.label(o.byDeviceId)} · ${runCatching { HHMM.format(Instant.parse(o.at)) }.getOrDefault(o.at)}", caps = false)
+          }
+          if (reporting == t.taskId && active) {
+            LedgerRule(l.rule)
+            ReportBackForm(vm, s, t, onClose = { reporting = null })
+          }
+          LedgerRule(l.rule)
+          CommentThread(vm, s, "task", t.taskId)
         }
         s.briefs[t.taskId]?.let { TaskBriefView(it) }
       }
+    }
+    item(key = "places") { PlacesSection(vm, s, now) }
+  }
+}
+
+/** "unreachable" also marks the task unable; the label says so. */
+private fun outcomeLabel(o: String) = if (o == "unreachable") "unreachable (unable)" else o.replace('_', ' ')
+
+/**
+ * Report back on a task: what you found (outcome), a note and an optional photo. Sends a
+ * follow-up report through the pre-send check, then the task's outcome.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ReportBackForm(vm: FieldViewModel, s: UiState, task: FieldTask, onClose: () -> Unit) {
+  val context = LocalContext.current
+  val l = Ledger.colors
+  var outcome by rememberSaveable(task.taskId) { mutableStateOf<String?>(null) }
+  var note by rememberSaveable(task.taskId) { mutableStateOf("") }
+  var photo by remember(task.taskId) { mutableStateOf<ByteArray?>(null) }
+  val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+    photo = uri?.let { context.contentResolver.openInputStream(it)?.use { st -> st.readBytes() } }
+  }
+  LaunchedEffect(s.reportBackRestore) {
+    val d = s.reportBackRestore
+    val rb = d?.reportBack
+    if (d != null && rb != null && rb.taskId == task.taskId) {
+      outcome = rb.outcome
+      // Keep an edit the review made (a redaction), without the prefix.
+      note = d.note.removePrefix(ReportBack.prefix(rb.outcome)).trim()
+      photo = d.jpeg
+      vm.reportBackRestored()
+    }
+  }
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    MonoText("Report back", Modifier.semantics { heading() }, color = l.ink, bold = true)
+    MonoText("What did you find?")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      TASK_OUTCOMES.forEach { o -> LedgerFilterChip(outcome == o, { outcome = o }, outcomeLabel(o)) }
+    }
+    OutlinedTextField(
+      note, { note = it.take(280) }, Modifier.fillMaxWidth().heightIn(min = 72.dp),
+      label = { Text("Note, e.g. moved the tree, one lane open") },
+      supportingText = { Text("${note.length} / 280", style = MonoLabel) },
+      colors = ledgerFieldColors(),
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      LedgerButton(
+        if (photo == null) "Attach a photo" else "Photo attached",
+        onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+      )
+      if (photo != null) {
+        Text(
+          "Remove photo",
+          Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { photo = null }.padding(horizontal = 8.dp, vertical = 14.dp),
+          color = l.ink, style = MaterialTheme.typography.labelLarge,
+        )
+      }
+    }
+    Text(
+      "Files a follow-up report from where you are (checked on this phone first), then marks the task " +
+        if (outcome == "unreachable") "unable." else "done.",
+      style = MaterialTheme.typography.bodySmall, color = l.muted,
+    )
+    Column {
+      LedgerRule()
+      LedgerActionRow(
+        listOf(
+          LedgerAction("Check and send", primary = true, enabled = outcome != null && s.preSend == null) {
+            outcome?.let { vm.reportBack(task, it, note, photo) }
+            onClose()
+          },
+          LedgerAction("Cancel", onClick = onClose),
+        ),
+      )
+      LedgerRule()
     }
   }
 }

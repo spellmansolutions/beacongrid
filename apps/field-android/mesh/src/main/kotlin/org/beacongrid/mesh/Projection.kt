@@ -2,7 +2,8 @@ package org.beacongrid.mesh
 
 /**
  * Deterministic read model for the field app, a subset of packages/mesh-core/src/projection.ts
- * (reports, tasks, chat messages, broadcasts, device names, team roster and roll calls).
+ * (reports, tasks, chat messages, broadcasts, device names, team roster and roll calls, comments
+ * and place notes).
  * Every device derives the same view from the same set of events, whatever their order.
  */
 data class AiOutput(
@@ -55,9 +56,22 @@ data class FieldObservation(
   val cloudAccepted: Boolean = false,
   /** Where it was reported (simulated in the demo); null if the report has none. */
   val location: GeoPoint? = null,
+  /** Set on a report filed as a task's report-back: the report it follows up, and the task. */
+  val followsUp: String? = null,
+  val taskId: String? = null,
+  /** Report-backs that follow this report up, oldest first. */
+  val followUpIds: List<String> = emptyList(),
 )
 
 data class GeoPoint(val latE7: Long, val lonE7: Long)
+
+val TASK_KINDS = listOf("check", "clear_route", "deliver", "cordon", "search", "escort", "other")
+
+/** What a responder found when they did the task. */
+val TASK_OUTCOMES = listOf("confirmed", "cleared", "worse", "not_found", "unreachable", "done")
+
+/** The report-back, when a task is done or could not be done. */
+data class TaskOutcome(val outcome: String, val note: String, val reportObservationId: String?, val byDeviceId: String, val at: String)
 
 data class FieldTask(
   val taskId: String,
@@ -69,6 +83,9 @@ data class FieldTask(
   val createdAt: String,
   /** Reports the commander cited when approving the task. */
   val observationIds: List<String> = emptyList(),
+  /** One of [TASK_KINDS]; "check" when missing or unknown. */
+  val kind: String = "check",
+  val outcome: TaskOutcome? = null,
 )
 
 /** Where a message was sent from; [simulated] in the demo. */
@@ -116,6 +133,9 @@ data class IncidentView(
   val rollCalls: Map<String, RollCallView> = emptyMap(),
   /** Calls for help, active and resolved. */
   val sos: Map<String, SosView> = emptyMap(),
+  /** Comment threads, keyed "<targetType>:<targetId>", oldest first. */
+  val comments: Map<String, List<CommentView>> = emptyMap(),
+  val places: Map<String, PlaceView> = emptyMap(),
 )
 
 data class DeviceName(val name: String, val at: String)
@@ -158,6 +178,8 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
           p["humanStatement"]?.string ?: "", if (p["privacyClass"]?.string == "person_related") "person_related" else "general",
           p["evidenceHashes"]?.stringList ?: emptyList(),
           location = p["location"]?.let { l -> l["latE7"]?.long?.let { lat -> l["lonE7"]?.long?.let { lon -> GeoPoint(lat, lon) } } },
+          followsUp = nonEmpty(p["followsUp"]),
+          taskId = nonEmpty(p["taskId"]),
         )
       }
       "task.created" -> {
@@ -165,7 +187,8 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
         val id = p["taskId"]?.string ?: continue
         val by = p["approvedBy"]?.string?.takeIf { it.isNotEmpty() } ?: continue
         if (id in tasks) continue
-        tasks[id] = FieldTask(id, e.eventId, p["description"]?.string ?: "", p["assigneeDeviceId"]?.string, by, "open", e.occurredAt, p["observationIds"]?.stringList ?: emptyList())
+        val kind = p["kind"]?.string?.takeIf { it in TASK_KINDS } ?: "check"
+        tasks[id] = FieldTask(id, e.eventId, p["description"]?.string ?: "", p["assigneeDeviceId"]?.string, by, "open", e.occurredAt, p["observationIds"]?.stringList ?: emptyList(), kind)
       }
       "sync.cloud_accepted" -> accepted += p["eventIds"]?.stringList ?: emptyList()
       "message.posted" -> {
@@ -234,12 +257,27 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
         val id = p["taskId"]?.string ?: continue
         val s = p["status"]?.string ?: continue
         val t = tasks[id] ?: continue
-        if (s in setOf("acknowledged", "in_progress", "done", "unable")) tasks[id] = t.copy(status = s)
+        if (s !in setOf("acknowledged", "in_progress", "done", "unable")) continue
+        val o = p["outcome"]?.string
+        tasks[id] = if ((s == "done" || s == "unable") && o != null && o in TASK_OUTCOMES) {
+          t.copy(status = s, outcome = TaskOutcome(o, (p["note"]?.string ?: "").take(280), nonEmpty(p["reportObservationId"]), e.authorDeviceId, e.occurredAt))
+        } else {
+          t.copy(status = s)
+        }
       }
     }
   }
+  // Report-backs: link each follow-up to the report it follows (obs is in time order, so oldest first).
+  val followUps = HashMap<String, MutableList<String>>()
+  for (o in obs.values) {
+    val f = o.followsUp ?: continue
+    if (f in obs) followUps.getOrPut(f) { mutableListOf() } += o.observationId
+  }
   val (team, rollCalls) = projectTeam(sorted)
-  return IncidentView(obs.mapValues { (_, o) -> o.copy(cloudAccepted = o.createdEventId in accepted) }, tasks, accepted, messages, broadcasts, names, team, rollCalls, projectSos(sorted))
+  return IncidentView(
+    obs.mapValues { (id, o) -> o.copy(cloudAccepted = o.createdEventId in accepted, followUpIds = followUps[id] ?: emptyList()) },
+    tasks, accepted, messages, broadcasts, names, team, rollCalls, projectSos(sorted), projectComments(sorted), projectPlaces(sorted),
+  )
 }
 
 enum class DeliveryState(val label: String) { LOCAL_ONLY("Only on this phone"), PEER_RECEIVED("Reached a peer"), CLOUD_ACCEPTED("Safe in the cloud") }

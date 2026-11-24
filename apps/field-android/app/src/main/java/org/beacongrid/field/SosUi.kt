@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -206,6 +208,7 @@ fun SosStrips(vm: FieldViewModel, s: UiState, now: Instant) {
 private fun MySosStrip(vm: FieldViewModel, s: UiState, sos: SosView) {
   val l = Ledger.colors
   var confirmOk by remember { mutableStateOf(false) }
+  var showComments by rememberSaveable(sos.sosId) { mutableStateOf(false) }
   Column(Modifier.fillMaxWidth()) {
     Column(
       Modifier
@@ -232,9 +235,11 @@ private fun MySosStrip(vm: FieldViewModel, s: UiState, sos: SosView) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (s.sosDetailsFor != sos.sosId) StripButton("Add details", onClick = { vm.openSosDetails(sos.sosId) })
         StripButton("I'm OK now", onClick = { confirmOk = true })
+        CommentsButton(s, sos.sosId, showComments) { showComments = !showComments }
       }
     }
     if (s.sosDetailsFor == sos.sosId) SosDetailsCard(vm, sos)
+    if (showComments) SosComments(vm, s, sos.sosId)
     LedgerRule()
   }
   if (confirmOk) {
@@ -291,6 +296,7 @@ private fun SosDetailsCard(vm: FieldViewModel, sos: SosView) {
 private fun OtherSosStrip(vm: FieldViewModel, s: UiState, sos: SosView, now: Instant) {
   val l = Ledger.colors
   var confirmReached by remember { mutableStateOf(false) }
+  var showComments by rememberSaveable(sos.sosId) { mutableStateOf(false) }
   val here = s.simPosition?.let { simLocation(it.first, it.second) }
   val loc = sos.location
   val where = if (here != null && loc != null) distanceAndDirection(here, loc) else "position unknown"
@@ -325,8 +331,10 @@ private fun OtherSosStrip(vm: FieldViewModel, s: UiState, sos: SosView, now: Ins
       if (mine == null) StripButton("I'm on my way", onClick = { vm.acknowledgeSos(sos) })
       else Text("You said you're on your way", Modifier.heightIn(min = 48.dp).padding(vertical = 12.dp), color = l.onStrong, style = MaterialTheme.typography.bodyMedium)
       StripButton("Help reached them", onClick = { confirmReached = true })
+      CommentsButton(s, sos.sosId, showComments) { showComments = !showComments }
     }
   }
+  if (showComments) SosComments(vm, s, sos.sosId)
   LedgerRule()
   if (confirmReached) {
     ConfirmDialog(
@@ -336,5 +344,24 @@ private fun OtherSosStrip(vm: FieldViewModel, s: UiState, sos: SosView, now: Ins
       onConfirm = { confirmReached = false; vm.resolveOtherSos(sos) },
       onDismiss = { confirmReached = false },
     )
+  }
+}
+
+/** "Comments (n)" on an SOS strip: opens the thread under the strip. */
+@Composable
+private fun CommentsButton(s: UiState, sosId: String, open: Boolean, onClick: () -> Unit) {
+  val n = s.comments("sos", sosId).size
+  StripButton(if (open) "Hide comments" else "Comments ($n)", onClick = onClick)
+}
+
+/** The SOS thread under its strip; capped in height so the tab below stays reachable. */
+@Composable
+private fun SosComments(vm: FieldViewModel, s: UiState, sosId: String) {
+  val l = Ledger.colors
+  Column(Modifier.fillMaxWidth().background(l.surface)) {
+    LedgerRule()
+    Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
+      CommentThread(vm, s, "sos", sosId, alwaysOpen = true)
+    }
   }
 }

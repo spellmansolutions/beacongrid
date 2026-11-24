@@ -63,6 +63,19 @@ import org.beacongrid.mesh.simLocation
 import org.beacongrid.mesh.toJson
 import org.beacongrid.mesh.SOS_REASONS
 import org.beacongrid.mesh.SosView
+import org.beacongrid.mesh.CommentView
+import org.beacongrid.mesh.MAX_COMMENT
+import org.beacongrid.mesh.MAX_PLACE_TEXT
+import org.beacongrid.mesh.MAX_PLACE_TITLE
+import org.beacongrid.mesh.MessageLocation
+import org.beacongrid.mesh.PLACE_KINDS
+import org.beacongrid.mesh.PLACE_PRIORITIES
+import org.beacongrid.mesh.PlaceFilter
+import org.beacongrid.mesh.PlaceHit
+import org.beacongrid.mesh.PlaceView
+import org.beacongrid.mesh.TASK_OUTCOMES
+import org.beacongrid.mesh.commentKey
+import org.beacongrid.mesh.filterPlaces
 
 sealed interface AiState {
   data object Working : AiState
@@ -73,7 +86,34 @@ sealed interface AiState {
 data class LogLine(val at: Instant, val text: String)
 
 /** A report the responder tapped Save on, not yet sealed into the journal. [jpeg] is already downscaled. */
-data class Draft(val note: String, val personRelated: Boolean, val jpeg: ByteArray?, val lat: Double, val lon: Double)
+data class Draft(val note: String, val personRelated: Boolean, val jpeg: ByteArray?, val lat: Double, val lon: Double, val reportBack: ReportBack? = null)
+
+/**
+ * A task's report-back riding on a report: once the report is sealed, task.status follows with
+ * the outcome. [followsUp] is the task's first cited report, if any; [note] is what the responder typed.
+ */
+data class ReportBack(val taskId: String, val outcome: String, val note: String, val followsUp: String?, val citedIds: List<String>) {
+  /** The report's statement: "Report-back (cleared): Moved the tree". */
+  val statement: String get() = "${prefix(outcome)}$note".trim()
+
+  companion object {
+    fun prefix(outcome: String) = "Report-back ($outcome): "
+    /** "unreachable" means the task could not be done; every other outcome is done. */
+    fun status(outcome: String) = if (outcome == "unreachable") "unable" else "done"
+  }
+}
+
+/** A comment the responder tapped Check and send on, not yet sealed. */
+data class CommentDraft(val targetType: String, val targetId: String, val text: String, val personRelated: Boolean, val jpeg: ByteArray?) {
+  val key: String get() = commentKey(targetType, targetId)
+}
+
+/** The pre-send check on a comment (the same check as chat messages). */
+sealed interface CommentCheckState {
+  val draft: CommentDraft
+  data class Checking(override val draft: CommentDraft, val onDevice: Boolean) : CommentCheckState
+  data class Review(override val draft: CommentDraft, val result: FieldChecks.PreSendResult) : CommentCheckState
+}
 
 /** The pre-send check between Save and the journal. */
 sealed interface PreSendState {
@@ -148,7 +188,22 @@ data class UiState(
   val simPosition: Pair<Double, Double>? = null,
   /** The SOS whose optional details (reasons, note) the caller is being offered; null = none. */
   val sosDetailsFor: String? = null,
+  /** Set when a report-back's review sends the responder back to its form (Edit, Retake, Cancel). */
+  val reportBackRestore: Draft? = null,
+  val commentCheck: CommentCheckState? = null,
+  /** Set when a comment's review sends the responder back to its thread (Edit). */
+  val commentRestore: CommentDraft? = null,
+  /** The Places filters (saved on the phone); [PlaceFilter.from] is always null here. */
+  val placeFilter: PlaceFilter = PlaceFilter(maxDistanceM = 1000),
 ) {
+  /** This phone's position as a (simulated) location, once RadioSim has sent one. */
+  val here: MessageLocation? get() = simPosition?.let { simLocation(it.first, it.second) }
+  /** Place notes through the saved filters, from this phone's position. */
+  val places: List<PlaceHit> get() = filterPlaces(view.places.values, placeFilter.copy(from = here))
+  /** Active urgent notes within 500 m (every active urgent note while the position is unknown). */
+  val urgentPlacesNear: Int get() = filterPlaces(view.places.values, PlaceFilter(priorities = setOf("urgent"), maxDistanceM = 500, from = here)).size
+  fun comments(targetType: String, targetId: String): List<CommentView> = view.comments[commentKey(targetType, targetId)] ?: emptyList()
+
   /** This phone's own call for help, while it is active. */
   val mySos: SosView? get() = view.sos.values.filter { it.deviceId == deviceId && it.resolved == null }.maxByOrNull { it.at }
   /** Other devices' active calls for help, newest first. */
@@ -223,11 +278,23 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     private set
 
   private fun chatReadKey() = "chatReadAt.$incidentId"
+
+  private fun loadPlaceFilter(): PlaceFilter {
+    fun set(key: String, allowed: List<String>) =
+      (prefs.getString(key, null) ?: "").split(',').filter { it in allowed }.toSet()
+    val d = prefs.getInt("places.maxDistanceM", 1000)
+    return PlaceFilter(
+      priorities = set("places.priorities", PLACE_PRIORITIES),
+      kinds = set("places.kinds", PLACE_KINDS),
+      maxDistanceM = d.takeIf { it > 0 },
+      includeRetired = prefs.getBoolean("places.includeRetired", false),
+    )
+  }
   /** The name typed on the Status screen, cleaned; re-published into each new incident journal. */
   private var deviceName: String = cleanDeviceName(prefs.getString("deviceName", null))
   /** Location sharing (opt-in): check-ins carry this phone's position while on. */
   private var sharing: Boolean = prefs.getBoolean("shareLocation", false)
-  private val _state = MutableStateFlow(UiState(deviceId = deviceId, deviceName = deviceName, incidentId = incidentId, chatReadAt = prefs.getString("chatReadAt.$incidentId", null) ?: "", sharing = sharing))
+  private val _state = MutableStateFlow(UiState(deviceId = deviceId, deviceName = deviceName, incidentId = incidentId, chatReadAt = prefs.getString("chatReadAt.$incidentId", null) ?: "", sharing = sharing, placeFilter = loadPlaceFilter()))
   /** Guards the check-in bookkeeping below, so a timer, a move and a roll call never double up. */
   private val teamLock = Mutex()
   /** This journal's last check-in with a location from this phone (time, RadioSim position); null = none yet. */
@@ -375,14 +442,14 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
    * [at] pins the simulated location (scripted takes); otherwise the RadioSim position, else a random spot near the incident centre.
    * [scripted] (debug runs, nobody can tap): applies a redaction if personal details were found, else sends as is.
    */
-  fun saveReport(note: String, personRelated: Boolean, photo: ByteArray?, at: Pair<Double, Double>? = null, scripted: Boolean = false) {
+  fun saveReport(note: String, personRelated: Boolean, photo: ByteArray?, at: Pair<Double, Double>? = null, scripted: Boolean = false, reportBack: ReportBack? = null) {
     if (_state.value.preSend != null) return
     checkJob = viewModelScope.launch {
       ready.await()
       val jpeg = photo?.let { withContext(Dispatchers.Default) { downscale(it) } }
       // Simulated location (RadioSim position, else near the incident centre); flagged as simulated everywhere.
       val (lat, lon) = at ?: here()
-      val draft = Draft(note.trim().take(280), personRelated, jpeg, lat, lon)
+      val draft = Draft(reportBack?.statement ?: note.trim().take(280), personRelated, jpeg, lat, lon, reportBack)
       val local = _state.value.model == FieldAI.ModelState.AVAILABLE
       _state.update { it.copy(preSend = PreSendState.Checking(draft, local)) }
       var result = check(draft, local)
@@ -414,8 +481,23 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
 
   private suspend fun check(draft: Draft, local: Boolean): FieldChecks.PreSendResult =
     preSendCheck(draft.note, draft.jpeg, local) {
-      FieldChecks.nearbyReports(_state.value.view.observations.values, GeoPoint((draft.lat * 1e7).toLong(), (draft.lon * 1e7).toLong()), Instant.now())
+      // A report-back is meant to sit on top of the task's own reports: they are not repeats.
+      val rb = draft.reportBack
+      val obs = _state.value.view.observations.values.filter { o -> rb == null || (o.observationId !in rb.citedIds && o.taskId != rb.taskId) }
+      FieldChecks.nearbyReports(obs, GeoPoint((draft.lat * 1e7).toLong(), (draft.lon * 1e7).toLong()), Instant.now())
     }
+
+  /**
+   * Report back on a task: a follow-up report (through the same pre-send check as any report),
+   * then task.status with the outcome. "unreachable" marks the task unable; the rest mark it done.
+   */
+  fun reportBack(task: FieldTask, outcome: String, note: String, photo: ByteArray?) {
+    if (outcome !in TASK_OUTCOMES) return
+    val rb = ReportBack(task.taskId, outcome, note.trim().take(280), task.observationIds.firstOrNull(), task.observationIds)
+    saveReport(rb.note, false, photo, reportBack = rb)
+  }
+
+  fun reportBackRestored() = _state.update { it.copy(reportBackRestore = null) }
 
   /** The one pre-send check, for reports and chat: Gemini Nano on this phone when available, else the rules alone. */
   private suspend fun preSendCheck(note: String, jpeg: ByteArray?, local: Boolean, nearby: () -> List<FieldChecks.NearbyReport>): FieldChecks.PreSendResult {
@@ -456,11 +538,14 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
       "person" -> { say("Marked as about a person: stays on this phone"); viewModelScope.launch { seal(d.copy(personRelated = true)) } }
       "as_is" -> { say("Sent as is"); viewModelScope.launch { seal(d) } }
       "no_photo" -> { say("Sent the note only, without the photo"); viewModelScope.launch { seal(d.copy(jpeg = null)) } }
-      "edit" -> { say("Back to the report to edit"); _state.update { it.copy(formRestore = d) } }
-      "retake" -> { say("Photo dropped: attach another"); _state.update { it.copy(formRestore = d.copy(jpeg = null)) } }
-      else -> { say("Report not sent"); _state.update { it.copy(formRestore = d) } }
+      "edit" -> { say("Back to the report to edit"); restore(d) }
+      "retake" -> { say("Photo dropped: attach another"); restore(d.copy(jpeg = null)) }
+      else -> { say("Report not sent"); restore(d) }
     }
   }
+
+  /** Back to the form the draft came from: the report form, or the task's report-back form. */
+  private fun restore(d: Draft) = _state.update { if (d.reportBack != null) it.copy(reportBackRestore = d) else it.copy(formRestore = d) }
 
   fun formRestored() = _state.update { it.copy(formRestore = null) }
 
@@ -468,11 +553,15 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   private suspend fun seal(d: Draft) {
     ready.await()
     val observationId = "obs-" + ulid().takeLast(10).lowercase()
+    val rb = d.reportBack
     withContext(Dispatchers.IO) {
       val evidence = d.jpeg?.let { listOf(node.addBlob("image/jpeg", it).hash) } ?: emptyList()
+      val links = if (rb == null) emptyMap() else listOfNotNull(
+        rb.followsUp?.let { "followsUp" to Json.of(it) }, "taskId" to Json.of(rb.taskId),
+      ).toMap()
       node.append(
         "observation.created",
-        mapOf(
+        links + mapOf(
           "observationId" to Json.of(observationId),
           "kind" to Json.of(if (d.jpeg != null) "photo" else "note"),
           "humanStatement" to Json.of(d.note),
@@ -486,6 +575,21 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
       )
     }
     say(if (d.jpeg != null) "Photo report saved to the journal" else "Note saved to the journal")
+    if (rb != null) {
+      // The task's note is the report's own (possibly redacted) statement, without the prefix.
+      val note = d.note.removePrefix(ReportBack.prefix(rb.outcome)).trim().take(280)
+      val status = ReportBack.status(rb.outcome)
+      withContext(Dispatchers.IO) {
+        node.append(
+          "task.status",
+          mapOf(
+            "taskId" to Json.of(rb.taskId), "status" to Json.of(status), "outcome" to Json.of(rb.outcome),
+            "note" to Json.of(note), "reportObservationId" to Json.of(observationId),
+          ),
+        )
+      }
+      say("Reported back on the task: ${rb.outcome.replace('_', ' ')} (task marked $status)")
+    }
     refresh()
     structure(observationId)
   }
@@ -579,6 +683,127 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
       node.append("message.posted", payload)
     }
     say("Message to ${d.to ?: "everyone"} saved to the journal")
+    refresh()
+  }
+
+  // ---- comments ----------------------------------------------------------------------
+
+  private var commentJob: Job? = null
+
+  /**
+   * Comment on a report, task, place note or call for help. The same pre-send check as a chat
+   * message; a comment marked as about a person skips it and stays off the cloud.
+   */
+  fun addComment(targetType: String, targetId: String, text: String, photo: ByteArray?, personRelated: Boolean) {
+    if (_state.value.commentCheck != null) return
+    commentJob = viewModelScope.launch {
+      ready.await()
+      val jpeg = photo?.let { withContext(Dispatchers.Default) { downscale(it) } }
+      val draft = CommentDraft(targetType, targetId, text.trim().take(MAX_COMMENT), personRelated, jpeg)
+      if (draft.text.isEmpty() && draft.jpeg == null) return@launch
+      if (draft.personRelated) {
+        say("Comment about a person: no check, stays off the cloud")
+        sealComment(draft)
+        return@launch
+      }
+      val local = _state.value.model == FieldAI.ModelState.AVAILABLE
+      _state.update { it.copy(commentCheck = CommentCheckState.Checking(draft, local)) }
+      val result = preSendCheck(draft.text, draft.jpeg, local) { emptyList() }
+      val by = if (result.checkedBy == "model") "on this phone (Gemini Nano)" else "by rules only"
+      if (result.personal == null && result.photoProblem == "none") {
+        say("Comment check $by: nothing found")
+        _state.update { it.copy(commentCheck = null) }
+        sealComment(draft)
+        return@launch
+      }
+      say("Comment check $by: ${findings(result)}")
+      _state.update { it.copy(commentCheck = CommentCheckState.Review(draft, result)) }
+    }
+  }
+
+  fun skipCommentCheck() {
+    val c = _state.value.commentCheck ?: return
+    commentJob?.cancel()
+    _state.update { it.copy(commentCheck = null) }
+    say("Comment check skipped")
+    viewModelScope.launch { sealComment(c.draft) }
+  }
+
+  /** Resolve a comment review: [action] is redacted, as_is or edit. */
+  fun resolveCommentReview(action: String) {
+    val r = _state.value.commentCheck as? CommentCheckState.Review ?: return
+    val d = r.draft
+    _state.update { it.copy(commentCheck = null) }
+    when (action) {
+      "redacted" -> { say("Sent the redacted comment"); viewModelScope.launch { sealComment(d.copy(text = r.result.personal?.redacted ?: d.text)) } }
+      "as_is" -> { say("Comment sent as written"); viewModelScope.launch { sealComment(d) } }
+      else -> { say("Back to the comment to edit"); _state.update { it.copy(commentRestore = d) } }
+    }
+  }
+
+  fun commentRestored() = _state.update { it.copy(commentRestore = null) }
+
+  private suspend fun sealComment(d: CommentDraft) {
+    ready.await()
+    withContext(Dispatchers.IO) {
+      val evidence = d.jpeg?.let { listOf(node.addBlob("image/jpeg", it).hash) } ?: emptyList()
+      node.append(
+        "comment.added",
+        mapOf(
+          "commentId" to Json.of("cm-" + ulid().takeLast(10).lowercase()),
+          "target" to Json.obj("type" to Json.of(d.targetType), "id" to Json.of(d.targetId)),
+          "text" to Json.of(d.text),
+          "authorLabel" to Json.of(deviceName.take(MAX_DEVICE_NAME)),
+          "privacyClass" to Json.of(if (d.personRelated) "person_related" else "general"),
+          "evidenceHashes" to Json.strings(evidence),
+        ),
+      )
+    }
+    say("Comment saved to the journal")
+    refresh()
+  }
+
+  // ---- place notes ---------------------------------------------------------------------
+
+  /** Save the Places filters on this phone. */
+  fun setPlaceFilter(f: PlaceFilter) {
+    val clean = f.copy(from = null)
+    prefs.edit()
+      .putString("places.priorities", clean.priorities.joinToString(","))
+      .putString("places.kinds", clean.kinds.joinToString(","))
+      .putInt("places.maxDistanceM", clean.maxDistanceM ?: 0)
+      .putBoolean("places.includeRetired", clean.includeRetired)
+      .apply()
+    _state.update { it.copy(placeFilter = clean) }
+  }
+
+  /** Pin a note where this phone stands (its RadioSim position). Does nothing without a position. */
+  fun pinPlace(kind: String, priority: String, title: String, text: String) {
+    val pos = _state.value.simPosition ?: return
+    val t = title.trim().take(MAX_PLACE_TITLE)
+    if (t.isEmpty() || kind !in PLACE_KINDS || priority !in PLACE_PRIORITIES) return
+    viewModelScope.launch {
+      ready.await()
+      val payload = linkedMapOf(
+        "placeId" to Json.of("pl-" + ulid().takeLast(10).lowercase()),
+        "kind" to Json.of(kind),
+        "priority" to Json.of(priority),
+        "title" to Json.of(t),
+        "text" to Json.of(text.trim().take(MAX_PLACE_TEXT)),
+        "location" to simLocation(pos.first, pos.second).toJson(),
+      )
+      if (deviceName.isNotEmpty()) payload["by"] = Json.of(deviceName.take(60))
+      withContext(Dispatchers.IO) { node.append("place.pinned", payload) }
+      say("Place note pinned here: $t")
+      refresh()
+    }
+  }
+
+  /** "No longer valid": takes the note down for everyone, under this phone's name (it stays in the journal). */
+  fun retirePlace(place: PlaceView) = viewModelScope.launch {
+    ready.await()
+    withContext(Dispatchers.IO) { node.append("place.retired", mapOf("placeId" to Json.of(place.placeId), "by" to Json.of(myName().take(60)))) }
+    say("Place note marked no longer valid: ${place.title}")
     refresh()
   }
 
