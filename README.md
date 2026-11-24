@@ -175,6 +175,17 @@ last position in metres (no names), and a fixed line above it names exactly who.
 phones: `node tools/radiosim/src/field-sim.ts --id fs-1 --photo fixtures/photos/street-flooded.jpg
 --checkin --stay 1800`.
 
+**Need help (SOS).** Holding the phones' NEED HELP button for 2 seconds (so it is not pressed by
+accident) raises `sos.raised` with the phone's position and battery, even if routine location
+sharing is off: pressing it is consent. SOS events jump the queue on every link, ahead of any
+backlog, and unlike check-ins they also go to the cloud, so every route is used. Every other phone
+shows a red alert with the distance and direction to the caller and vibrates; Command shows a red
+alert on every tab, a large SOS marker on the map and an SOS badge on the roster. A named person
+acknowledges it ("I'm on it", which travels back so the caller sees who is coming) and the caller
+("I'm OK now") or a named responder ("help reached them") resolves it. The briefing leads with
+active calls for help, ahead of overdue responders. Test without phones:
+`node tools/radiosim/src/field-sim.ts --id fs-2 --photo fixtures/photos/street-flooded.jpg --sos injured --stay 600`.
+
 **Look.** All three apps use the Field Ledger theme ([spec](docs/design/ledger-theme.md)): ruled
 lines, square corners, monospace data and one orange accent, in light and dark (following the
 system; Command web also has a header toggle). IBM Plex is bundled with Command web; the phones use
