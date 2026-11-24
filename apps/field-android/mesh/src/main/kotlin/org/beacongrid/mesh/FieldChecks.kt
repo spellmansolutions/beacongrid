@@ -145,7 +145,7 @@ object FieldChecks {
     return PreSendResult(if (r.kinds.isNotEmpty()) r else null, "none", null, "rules")
   }
 
-  private fun parseObject(raw: String): Map<String, Json>? {
+  internal fun parseObject(raw: String): Map<String, Json>? {
     val text = raw.trim().replace(Regex("""^```(?:json)?\s*""", RegexOption.IGNORE_CASE), "").replace(Regex("""```$"""), "")
     return try { Json.parse(text).obj ?: emptyMap() } catch (_: JsonParseException) { null }
   }
@@ -252,7 +252,7 @@ object FieldChecks {
     Regex("""\b\d+\s+(people|persons|victims|casualties|bodies|injured|dead)\b""", RegexOption.IGNORE_CASE),
   )
 
-  private fun safe(s: Json?, max: Int): String {
+  internal fun safe(s: Json?, max: Int): String {
     val t = s?.string?.replace(Regex("""\s+"""), " ")?.trim()?.take(max) ?: ""
     return if (FORBIDDEN.any { it.containsMatchIn(t) }) "" else t
   }

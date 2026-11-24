@@ -27,7 +27,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.beacongrid.mesh.AiOutput
+import org.beacongrid.mesh.BroadcastView
+import org.beacongrid.mesh.ChatAi
 import org.beacongrid.mesh.DeliveryState
 import org.beacongrid.mesh.FieldChecks
 import org.beacongrid.mesh.FieldObservation
@@ -38,9 +41,11 @@ import org.beacongrid.mesh.IncidentView
 import org.beacongrid.mesh.Json
 import org.beacongrid.mesh.MeshEvent
 import org.beacongrid.mesh.MeshNode
+import org.beacongrid.mesh.MessageView
 import org.beacongrid.mesh.PeerInfo
 import org.beacongrid.mesh.deliveryState
 import org.beacongrid.mesh.projectIncident
+import org.beacongrid.mesh.isoTimestamp
 import org.beacongrid.mesh.ulid
 import org.beacongrid.mesh.EventSigner
 
@@ -60,6 +65,31 @@ sealed interface PreSendState {
   val draft: Draft
   data class Checking(override val draft: Draft, val onDevice: Boolean) : PreSendState
   data class Review(override val draft: Draft, val result: FieldChecks.PreSendResult) : PreSendState
+}
+
+/** A chat message the responder tapped Check and send on, not yet sealed. [to] null = everyone. */
+data class ChatDraft(
+  val text: String,
+  val to: String?,
+  val personRelated: Boolean,
+  val jpeg: ByteArray?,
+  val replyTo: String?,
+  val lat: Double,
+  val lon: Double,
+)
+
+/** The pre-send check on a chat message (the same check as reports, with no nearby reports). */
+sealed interface ChatCheckState {
+  val draft: ChatDraft
+  data class Checking(override val draft: ChatDraft, val onDevice: Boolean) : ChatCheckState
+  data class Review(override val draft: ChatDraft, val result: FieldChecks.PreSendResult) : ChatCheckState
+}
+
+/** "What did I miss": shown on this phone only, never journaled or sent. */
+sealed interface CatchUpState {
+  data object Working : CatchUpState
+  data class Ready(val catchUp: ChatAi.CatchUp, val items: List<ChatAi.CatchUpItem>, val onDevice: Boolean, val latencyMs: Long) : CatchUpState
+  data class Unavailable(val message: String) : CatchUpState
 }
 
 /** A task brief, shown on this phone only: never journaled or sent. */
@@ -89,12 +119,39 @@ data class UiState(
   /** Set when a review sends the responder back to the form (Edit, Retake); the form refills from it. */
   val formRestore: Draft? = null,
   val briefs: Map<String, BriefState> = emptyMap(),
+  val chatCheck: ChatCheckState? = null,
+  /** Set when a chat review sends the responder back to the composer (Edit). */
+  val chatRestore: ChatDraft? = null,
+  /** "Read up to" for this incident's chat (ISO time; empty = nothing read yet). Kept on this phone only. */
+  val chatReadAt: String = "",
+  val catchUp: CatchUpState? = null,
 ) {
   /** RadioSim's simulated uplink when connected to it; the real network otherwise. */
   val uplink: Boolean get() = if (radio == RadioSimTransport.Status.OPEN) simUplink && networkUp else networkUp
   val myReports: List<FieldObservation> get() = view.observations.values.filter { it.authorDeviceId == deviceId }.sortedByDescending { it.occurredAt }
   val myTasks: List<FieldTask> get() = view.tasks.values.filter { it.assigneeDeviceId == null || it.assigneeDeviceId == deviceId }.sortedByDescending { it.createdAt }
   fun delivery(o: FieldObservation): DeliveryState = deliveryState(o.createdEventId, acks[o.createdEventId] ?: emptyList(), view)
+
+  /** The last 60 messages, oldest first. */
+  val chatMessages: List<MessageView> get() = view.messages.values.sortedWith(compareBy({ it.at }, { it.eventId })).takeLast(60)
+  val unreadMessages: Int get() = view.messages.values.count { it.authorDeviceId != deviceId && it.at > chatReadAt }
+  fun activeBroadcasts(now: Instant = Instant.now()): List<BroadcastView> = view.broadcasts.values
+    .filter { b -> runCatching { Instant.parse(b.expiresAt).isAfter(now) }.getOrDefault(false) }
+    .sortedByDescending { it.at }
+  /** Devices a message can be addressed to: everyone this phone has heard from or can see. */
+  val knownDevices: List<String> get() = (
+    peers.map { it.deviceId } + view.observations.values.map { it.authorDeviceId } + view.messages.values.map { it.authorDeviceId } +
+      view.broadcasts.values.map { it.authorDeviceId } + view.tasks.values.mapNotNull { it.assigneeDeviceId }
+    ).filter { it != deviceId && it.isNotBlank() && !it.startsWith("seed-") }.distinct().sorted()
+  fun messageDelivery(m: MessageView): String {
+    val n = acks[m.eventId]?.size ?: 0
+    return when {
+      m.eventId in view.cloudAccepted -> "In the cloud"
+      m.authorDeviceId != deviceId -> "Received over the mesh"
+      n > 0 -> "Held by $n peer${if (n > 1) "s" else ""}"
+      else -> "This phone only"
+    }
+  }
 }
 
 /**
@@ -123,7 +180,10 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   var radioSimUrl: String = prefs.getString("radioSimUrl", null) ?: BuildConfig.RADIOSIM_URL
     private set
 
-  private val _state = MutableStateFlow(UiState(deviceId = deviceId, incidentId = incidentId))
+  private fun chatReadKey() = "chatReadAt.$incidentId"
+  private val _state = MutableStateFlow(UiState(deviceId = deviceId, incidentId = incidentId, chatReadAt = prefs.getString("chatReadAt.$incidentId", null) ?: ""))
+  /** Completed once RadioSim has said which demo run is live and this phone has joined it. */
+  private val runKnown = CompletableDeferred<Unit>()
   val state: StateFlow<UiState> = _state.asStateFlow()
 
   /** Scripted runs (debug only): acknowledge tasks for this device as they arrive. */
@@ -181,7 +241,10 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
         if (s != before && s != RadioSimTransport.Status.CONNECTING) say(if (s == RadioSimTransport.Status.OPEN) "Mesh radio on (RadioSim)" else "Mesh radio off")
       },
       onEnv = { on, run ->
-        if (run != null && run != incidentId) viewModelScope.launch { switchIncident(run) }
+        if (run != null) viewModelScope.launch {
+          if (run != incidentId) switchIncident(run)
+          runKnown.complete(Unit)
+        }
         if (on != _state.value.simUplink) say(if (on) "Uplink restored (RadioSim)" else "Uplink cut (RadioSim)")
         _state.update { it.copy(simUplink = on) }
         if (on) viewModelScope.launch { retryUntagged() }
@@ -211,6 +274,8 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
             say("${e.event.authorDeviceId} tagged your photo over the mesh (${p["route"]?.string})")
           }
           if (e.event.eventType == "task.created") say("New task approved by ${p["approvedBy"]?.string}")
+          if (e.event.eventType == "message.posted") say("Message from ${e.event.authorDeviceId}")
+          if (e.event.eventType == "broadcast.issued") say("${if (p["priority"]?.string == "urgent") "Urgent broadcast" else "Broadcast"} from ${p["issuedBy"]?.string}")
         }
         refresh()
       }
@@ -283,19 +348,22 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  private suspend fun check(draft: Draft, local: Boolean): FieldChecks.PreSendResult {
-    if (!local || draft.note.isBlank() && draft.jpeg == null) return FieldChecks.rulesOnlyPreSend(draft.note)
+  private suspend fun check(draft: Draft, local: Boolean): FieldChecks.PreSendResult =
+    preSendCheck(draft.note, draft.jpeg, local) {
+      FieldChecks.nearbyReports(_state.value.view.observations.values, GeoPoint((draft.lat * 1e7).toLong(), (draft.lon * 1e7).toLong()), Instant.now())
+    }
+
+  /** The one pre-send check, for reports and chat: Gemini Nano on this phone when available, else the rules alone. */
+  private suspend fun preSendCheck(note: String, jpeg: ByteArray?, local: Boolean, nearby: () -> List<FieldChecks.NearbyReport>): FieldChecks.PreSendResult {
+    if (!local || note.isBlank() && jpeg == null) return FieldChecks.rulesOnlyPreSend(note)
     return try {
-      val nearby = FieldChecks.nearbyReports(
-        _state.value.view.observations.values, GeoPoint((draft.lat * 1e7).toLong(), (draft.lon * 1e7).toLong()), Instant.now(),
-      )
-      val bitmap = draft.jpeg?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size) } }
-      FieldAI.preSend(bitmap, draft.note, nearby)
+      val bitmap = jpeg?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+      FieldAI.preSend(bitmap, note, nearby())
     } catch (e: kotlinx.coroutines.CancellationException) {
       throw e
     } catch (e: Exception) {
       say("On-device check failed (${e.message}); rules only")
-      FieldChecks.rulesOnlyPreSend(draft.note)
+      FieldChecks.rulesOnlyPreSend(note)
     }
   }
 
@@ -356,6 +424,150 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     say(if (d.jpeg != null) "Photo report saved to the journal" else "Note saved to the journal")
     refresh()
     structure(observationId)
+  }
+
+  // ---- team chat ------------------------------------------------------------------
+
+  private var chatJob: Job? = null
+
+  /**
+   * Check and send tapped. Runs the same pre-send check as a report (on this phone only, never
+   * the cloud), with no nearby reports. A message marked as about a person skips the check:
+   * personal details are expected, and it never goes to the cloud. [to] null = everyone.
+   * [scripted] (debug runs): applies a redaction if one is offered, else sends as written.
+   */
+  fun postMessage(text: String, to: String?, photo: ByteArray?, personRelated: Boolean, replyTo: String?, scripted: Boolean = false) {
+    if (_state.value.chatCheck != null) return
+    chatJob = viewModelScope.launch {
+      ready.await()
+      val jpeg = photo?.let { withContext(Dispatchers.Default) { downscale(it) } }
+      // Demo location near the simulated incident centre; flagged as simulated everywhere.
+      val draft = ChatDraft(
+        text.trim().take(500), to?.takeIf { it.isNotBlank() && it != "all" }, personRelated, jpeg, replyTo,
+        37.7749 + Random.nextDouble(-0.004, 0.004), -122.4194 + Random.nextDouble(-0.004, 0.004),
+      )
+      if (draft.text.isEmpty() && draft.jpeg == null) return@launch
+      if (draft.personRelated) {
+        say("Message about a person: no check, stays off the cloud")
+        sealMessage(draft)
+        return@launch
+      }
+      val local = _state.value.model == FieldAI.ModelState.AVAILABLE
+      _state.update { it.copy(chatCheck = ChatCheckState.Checking(draft, local)) }
+      val result = preSendCheck(draft.text, draft.jpeg, local) { emptyList() }
+      val by = if (result.checkedBy == "model") "on this phone (Gemini Nano)" else "by rules only"
+      if (result.personal == null && result.photoProblem == "none") {
+        say("Message check $by: nothing found")
+        _state.update { it.copy(chatCheck = null) }
+        sealMessage(draft)
+        return@launch
+      }
+      say("Message check $by: ${findings(result)}")
+      if (scripted) {
+        _state.update { it.copy(chatCheck = null) }
+        val p = result.personal
+        say(if (p != null) "Scripted run: sending the redacted message" else "Scripted run: sending as written")
+        sealMessage(if (p != null) draft.copy(text = p.redacted) else draft)
+        return@launch
+      }
+      _state.update { it.copy(chatCheck = ChatCheckState.Review(draft, result)) }
+    }
+  }
+
+  /** Skip the check and send as written. */
+  fun skipChatCheck() {
+    val c = _state.value.chatCheck ?: return
+    chatJob?.cancel()
+    _state.update { it.copy(chatCheck = null) }
+    say("Message check skipped")
+    viewModelScope.launch { sealMessage(c.draft) }
+  }
+
+  /** Resolve a chat review: [action] is redacted, as_is or edit. */
+  fun resolveChatReview(action: String) {
+    val r = _state.value.chatCheck as? ChatCheckState.Review ?: return
+    val d = r.draft
+    _state.update { it.copy(chatCheck = null) }
+    when (action) {
+      "redacted" -> { say("Sent the redacted message"); viewModelScope.launch { sealMessage(d.copy(text = r.result.personal?.redacted ?: d.text)) } }
+      "as_is" -> { say("Message sent as written"); viewModelScope.launch { sealMessage(d) } }
+      else -> { say("Back to the message to edit"); _state.update { it.copy(chatRestore = d) } }
+    }
+  }
+
+  fun chatRestored() = _state.update { it.copy(chatRestore = null) }
+
+  private suspend fun sealMessage(d: ChatDraft) {
+    ready.await()
+    withContext(Dispatchers.IO) {
+      val evidence = d.jpeg?.let { listOf(node.addBlob("image/jpeg", it).hash) } ?: emptyList()
+      val payload = linkedMapOf<String, Json>(
+        "messageId" to Json.of("msg-" + ulid().takeLast(10).lowercase()),
+        "to" to Json.of(d.to ?: "all"),
+        "text" to Json.of(d.text),
+        "privacyClass" to Json.of(if (d.personRelated) "person_related" else "general"),
+        "evidenceHashes" to Json.strings(evidence),
+        "location" to Json.obj(
+          "latE7" to Json.of((d.lat * 1e7).toLong()), "lonE7" to Json.of((d.lon * 1e7).toLong()),
+          "accuracyM" to Json.of(12), "simulated" to Json.of(true),
+        ),
+      )
+      if (d.replyTo != null) payload["replyTo"] = Json.of(d.replyTo)
+      node.append("message.posted", payload)
+    }
+    say("Message to ${d.to ?: "everyone"} saved to the journal")
+    refresh()
+  }
+
+  fun markChatRead() {
+    val now = isoTimestamp(Instant.now())
+    prefs.edit().putString(chatReadKey(), now).apply()
+    _state.update { it.copy(chatReadAt = now) }
+  }
+
+  /** "What did I miss" since the last look (or the last hour). Shown only: never journaled or sent. */
+  fun catchUp() {
+    if (_state.value.catchUp == CatchUpState.Working) return
+    viewModelScope.launch {
+      val s = _state.value
+      val since = s.chatReadAt.ifEmpty { isoTimestamp(Instant.now().minusSeconds(3600)) }
+      val input = ChatAi.catchUpInput(s.view.messages.values, s.view.broadcasts.values, since, deviceId, Instant.now())
+      if (input.items.isEmpty()) {
+        _state.update { it.copy(catchUp = CatchUpState.Unavailable(
+          if (input.personRelated > 0) "Only ${input.personRelated} person-related messages since your last look: read them yourself."
+          else "Nothing new since your last look.",
+        )) }
+        return@launch
+      }
+      _state.update { it.copy(catchUp = CatchUpState.Working) }
+      try {
+        val r = FieldAI.catchUp(input, s.uplink, s.model == FieldAI.ModelState.AVAILABLE)
+        val c = r.catchUp
+        if (c == null) {
+          _state.update { it.copy(catchUp = CatchUpState.Unavailable("The model gave no summary grounded in the messages; try again.")) }
+          say("Catch-up: no usable answer")
+        } else {
+          _state.update { it.copy(catchUp = CatchUpState.Ready(c, input.items, r.onDevice, r.latencyMs)) }
+          say("Chat catch-up over ${input.items.size} items ${if (r.onDevice) "on this phone" else "in the cloud"} in ${r.latencyMs} ms")
+          markChatRead()
+        }
+      } catch (e: FieldAI.NoRoute) {
+        _state.update { it.copy(catchUp = CatchUpState.Unavailable(e.message ?: "No AI route right now.")) }
+        say("Catch-up: ${e.message}")
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        _state.update { it.copy(catchUp = CatchUpState.Unavailable("Catch-up failed: ${e.message}")) }
+        say("Catch-up failed: ${e.message}")
+      }
+    }
+  }
+
+  /** Scripted runs (debug only): once RadioSim has said which run is live, post [text] to everyone. */
+  fun scriptedMessage(text: String) = viewModelScope.launch {
+    ready.await()
+    if (withTimeoutOrNull(20_000) { runKnown.await() } == null) say("Scripted message: no run announced; posting to ${incidentId}")
+    postMessage(text, null, null, personRelated = false, replyTo = null, scripted = true)
   }
 
   // ---- task briefing --------------------------------------------------------------
@@ -473,7 +685,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     incidentId = run
     prefs.edit().putString("incidentId", run).apply()
     withContext(Dispatchers.IO) { store = FileStore(journalDir) }
-    _state.update { it.copy(incidentId = run, ai = emptyMap()) }
+    _state.update { it.copy(incidentId = run, ai = emptyMap(), catchUp = null, chatReadAt = prefs.getString(chatReadKey(), null) ?: "") }
     makeNode(_state.value.model)
     refresh()
     connectRadio()

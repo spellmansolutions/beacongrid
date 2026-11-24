@@ -1,7 +1,8 @@
 package org.beacongrid.mesh
 
 /**
- * Deterministic read model for the field app, a subset of packages/mesh-core/src/projection.ts.
+ * Deterministic read model for the field app, a subset of packages/mesh-core/src/projection.ts
+ * (reports, tasks, chat messages and broadcasts).
  * Every device derives the same view from the same set of events, whatever their order.
  */
 data class AiOutput(
@@ -70,17 +71,57 @@ data class FieldTask(
   val observationIds: List<String> = emptyList(),
 )
 
+/** Where a message was sent from; [simulated] in the demo. */
+data class MessageLocation(val latE7: Long, val lonE7: Long, val accuracyM: Long, val simulated: Boolean)
+
+/** A chat message. [to] null = everyone on the incident. Every device relays and can read it: addressed, not private. */
+data class MessageView(
+  val messageId: String,
+  val eventId: String,
+  val authorDeviceId: String,
+  /** Optional sender name ("Sam, team B"). */
+  val authorLabel: String,
+  val to: String?,
+  val text: String,
+  val evidenceHashes: List<String>,
+  val replyTo: String?,
+  val privacyClass: String,
+  val location: MessageLocation?,
+  val at: String,
+)
+
+/** A commander's broadcast to every device. Relayed like any event; shown until it expires. */
+data class BroadcastView(
+  val broadcastId: String,
+  val eventId: String,
+  val authorDeviceId: String,
+  val issuedBy: String,
+  val text: String,
+  /** "info" or "urgent". */
+  val priority: String,
+  val expiresAt: String,
+  val at: String,
+)
+
 data class IncidentView(
   val observations: Map<String, FieldObservation> = emptyMap(),
   val tasks: Map<String, FieldTask> = emptyMap(),
   val cloudAccepted: Set<String> = emptySet(),
+  val messages: Map<String, MessageView> = emptyMap(),
+  val broadcasts: Map<String, BroadcastView> = emptyMap(),
 )
+
+private const val BROADCAST_DEFAULT_MS = 2L * 3600_000
+
+private fun nonEmpty(j: Json?): String? = j?.string?.takeIf { it.isNotEmpty() }
 
 fun projectIncident(events: List<EventEnvelope>): IncidentView {
   val sorted = events.sortedWith(compareBy({ it.occurredAt }, { it.eventId }))
   val obs = LinkedHashMap<String, FieldObservation>()
   val tasks = LinkedHashMap<String, FieldTask>()
   val accepted = HashSet<String>()
+  val messages = LinkedHashMap<String, MessageView>()
+  val broadcasts = LinkedHashMap<String, BroadcastView>()
 
   for (e in sorted) {
     val p = e.payload
@@ -103,6 +144,38 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
         tasks[id] = FieldTask(id, e.eventId, p["description"]?.string ?: "", p["assigneeDeviceId"]?.string, by, "open", e.occurredAt, p["observationIds"]?.stringList ?: emptyList())
       }
       "sync.cloud_accepted" -> accepted += p["eventIds"]?.stringList ?: emptyList()
+      "message.posted" -> {
+        // Needs an id and text or a photo; the first event with an id wins.
+        val id = nonEmpty(p["messageId"]) ?: continue
+        val text = (p["text"]?.string ?: "").take(500)
+        val evidence = p["evidenceHashes"]?.stringList ?: emptyList()
+        if (id in messages || (text.isEmpty() && evidence.isEmpty())) continue
+        val l = p["location"]
+        val lat = l?.get("latE7")?.long
+        val lon = l?.get("lonE7")?.long
+        val to = nonEmpty(p["to"])
+        messages[id] = MessageView(
+          id, e.eventId, e.authorDeviceId, (p["authorLabel"]?.string ?: "").take(40),
+          if (to != null && to != "all") to else null,
+          text, evidence.take(1), nonEmpty(p["replyTo"]),
+          if (p["privacyClass"]?.string == "person_related") "person_related" else "general",
+          if (lat != null && lon != null) MessageLocation(lat, lon, l?.get("accuracyM")?.long ?: 0L, l?.get("simulated")?.bool == true) else null,
+          e.occurredAt,
+        )
+      }
+      "broadcast.issued" -> {
+        // Like a task, a broadcast without a named person behind it is ignored.
+        val id = nonEmpty(p["broadcastId"]) ?: continue
+        val text = (p["text"]?.string ?: "").take(280)
+        val by = nonEmpty(p["issuedBy"]) ?: continue
+        if (text.isEmpty() || id in broadcasts) continue
+        val expires = nonEmpty(p["expiresAt"])
+          ?: runCatching { isoTimestamp(java.time.Instant.parse(e.occurredAt).plusMillis(BROADCAST_DEFAULT_MS)) }.getOrDefault("")
+        broadcasts[id] = BroadcastView(
+          id, e.eventId, e.authorDeviceId, by.take(60), text,
+          if (p["priority"]?.string == "urgent") "urgent" else "info", expires, e.occurredAt,
+        )
+      }
     }
   }
   for (e in sorted) {
@@ -135,7 +208,7 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
       }
     }
   }
-  return IncidentView(obs.mapValues { (_, o) -> o.copy(cloudAccepted = o.createdEventId in accepted) }, tasks, accepted)
+  return IncidentView(obs.mapValues { (_, o) -> o.copy(cloudAccepted = o.createdEventId in accepted) }, tasks, accepted, messages, broadcasts)
 }
 
 enum class DeliveryState(val label: String) { LOCAL_ONLY("Only on this phone"), PEER_RECEIVED("Reached a peer"), CLOUD_ACCEPTED("Safe in the cloud") }

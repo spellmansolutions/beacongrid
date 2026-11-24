@@ -19,6 +19,7 @@ import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import org.beacongrid.mesh.AiOutput
+import org.beacongrid.mesh.ChatAi
 import org.beacongrid.mesh.FieldChecks
 import org.beacongrid.mesh.Taxonomy
 import org.beacongrid.mesh.normalizeOutput
@@ -100,6 +101,22 @@ object FieldAI {
     ),
   )
 
+  /** The chat catch-up's answer (ChatAi.catchUpPrompt). */
+  private val catchUpSchema = Schema.obj(
+    mapOf(
+      "points" to Schema.array(
+        Schema.obj(
+          mapOf(
+            "text" to Schema.string(description = "At most 140 characters"),
+            "item" to Schema.integer(minimum = 1.0, maximum = ChatAi.CATCHUP_MAX_ITEMS.toDouble()),
+          ),
+        ),
+        maxItems = 3,
+      ),
+      "needsReply" to Schema.string(description = "At most 140 characters"),
+    ),
+  )
+
   private fun model(mode: InferenceMode, responseSchema: Schema = schema) =
     FirebaseAI.getInstance(app = FirebaseApp.getInstance(), backend = GenerativeBackend.googleAI(), useLimitedUseAppCheckTokens = true).generativeModel(
       modelName = CLOUD_MODEL,
@@ -137,6 +154,28 @@ object FieldAI {
     }
     val response = model(mode, taskBriefSchema).generateContent(FieldChecks.taskBriefPrompt(task, input.reports, input.personRelatedNearby))
     return Brief(FieldChecks.validateTaskBrief(response.text ?: "", input.reports.size), response.inferenceSource == InferenceSource.ON_DEVICE)
+  }
+
+  data class CatchUpAnswer(val catchUp: ChatAi.CatchUp?, val onDevice: Boolean, val latencyMs: Long)
+
+  /**
+   * "What did I miss": on this phone when it has a model, else the cloud when the uplink is up and
+   * Firebase is configured. The input never lists person-related messages, only counts them.
+   */
+  suspend fun catchUp(input: ChatAi.CatchUpInput, uplink: Boolean, local: Boolean): CatchUpAnswer {
+    val mode = when {
+      local -> InferenceMode.ONLY_ON_DEVICE
+      uplink && FieldApp.firebaseReady -> InferenceMode.ONLY_IN_CLOUD
+      uplink -> throw NoRoute("No on-device model, and cloud AI is not configured in this build. Read the messages yourself.")
+      else -> throw NoRoute("No on-device model and no uplink. Read the messages yourself.")
+    }
+    val started = System.currentTimeMillis()
+    val response = model(mode, catchUpSchema).generateContent(ChatAi.catchUpPrompt(input))
+    return CatchUpAnswer(
+      ChatAi.validateCatchUp(response.text ?: "", input.items.size),
+      response.inferenceSource == InferenceSource.ON_DEVICE,
+      System.currentTimeMillis() - started,
+    )
   }
 
   private fun prompt(note: String) = """

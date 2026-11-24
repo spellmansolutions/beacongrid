@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -63,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
+import java.time.Instant
+import kotlinx.coroutines.delay
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import org.beacongrid.field.ui.Ledger
@@ -99,11 +102,14 @@ class MainActivity : ComponentActivity() {
    * Debug-only hooks for scripted emulator runs (nobody can tap from a script):
    *   adb shell am start -n org.beacongrid.field/.MainActivity --es autoreport "note" \
    *     [--es autoreport_photo files/x.jpg] [--es autoreport_lat 37.77 --es autoreport_lon -122.41] [--ez autoreport_person true] [--ez autoack true] [--es radiosim ws://...]
+   *   adb shell am start -n org.beacongrid.field/.MainActivity --es automessage "'text'"   (one chat message to everyone, once the live run is known)
    */
   private fun scriptedRun() {
     val x = intent ?: return
     x.getStringExtra("radiosim")?.let { vm.connectRadio(it) }
     if (x.getBooleanExtra("autoack", false)) vm.autoAcknowledge = true
+    // The pre-send check runs as usual; with nobody to tap, a redaction is applied if one is offered.
+    x.getStringExtra("automessage")?.takeIf { it.isNotBlank() }?.let { vm.scriptedMessage(it) }
     val note = x.getStringExtra("autoreport") ?: return
     val photo = x.getStringExtra("autoreport_photo")?.let { File(filesDir.parentFile, it).takeIf(File::exists)?.readBytes() }
     val lat = x.getStringExtra("autoreport_lat")?.toDoubleOrNull()
@@ -121,18 +127,31 @@ fun FieldScreen(vm: FieldViewModel) {
   val s by vm.state.collectAsStateWithLifecycle()
   var tab by rememberSaveable { mutableStateOf(0) }
   val openTasks = s.myTasks.count { it.status == "open" }
+  val unread = s.unreadMessages
   val l = Ledger.colors
+  // Broadcasts expire on the clock, not on an event: re-check every 30 s.
+  val now by produceState(Instant.now()) { while (true) { delay(30_000); value = Instant.now() } }
+  val broadcasts = s.activeBroadcasts(now)
+  val tabs = listOf(
+    TabSpec("Report"),
+    TabSpec("Journal"),
+    if (openTasks > 0) TabSpec("Tasks $openTasks", "Tasks, $openTasks open") else TabSpec("Tasks"),
+    if (unread > 0) TabSpec("Chat $unread", "Chat, $unread unread") else TabSpec("Chat"),
+    TabSpec("Status"),
+  )
   Scaffold(
     containerColor = l.ground,
     contentColor = l.ink,
-    topBar = { LedgerHeader(listOf("New report", "My reports", "Tasks", "Status")[tab], s) },
-    bottomBar = { LedgerTabBar(tab, openTasks) { tab = it } },
+    topBar = { LedgerHeader(listOf("New report", "My reports", "Tasks", "Team chat", "Status")[tab], s) },
+    bottomBar = { LedgerTabBar(tab, tabs) { tab = it } },
   ) { pad ->
     Column(Modifier.padding(pad).fillMaxSize()) {
+      UrgentBroadcastStrip(broadcasts.filter { it.priority == "urgent" }, onOpen = { tab = CHAT_TAB })
       when (tab) {
         0 -> CaptureTab(vm, s)
         1 -> JournalTab(vm, s)
         2 -> TasksTab(vm, s)
+        CHAT_TAB -> ChatTab(vm, s, broadcasts)
         else -> StatusTab(vm, s)
       }
     }
@@ -170,15 +189,20 @@ private fun StatusStrip(s: UiState) {
   )
 }
 
+private const val CHAT_TAB = 3
+
+/** A bottom tab: its label, and a fuller spoken description when the label carries a count. */
+private data class TabSpec(val label: String, val description: String? = null)
+
 /** Bottom tabs as in the mockup: text tabs on `surface` under a 2 dp ink rule; the active one bold with a 3 dp accent bar on top. */
 @Composable
-private fun LedgerTabBar(tab: Int, openTasks: Int, onSelect: (Int) -> Unit) {
+private fun LedgerTabBar(tab: Int, tabs: List<TabSpec>, onSelect: (Int) -> Unit) {
   val l = Ledger.colors
-  val labels = listOf("Report", "Journal", if (openTasks > 0) "Tasks $openTasks" else "Tasks", "Status")
   Column(Modifier.fillMaxWidth().background(l.surface)) {
     LedgerRule(thickness = 2.dp)
     Row(Modifier.fillMaxWidth().navigationBarsPadding().selectableGroup()) {
-      labels.forEachIndexed { i, label ->
+      tabs.forEachIndexed { i, spec ->
+        val label = spec.label
         val selected = tab == i
         Box(
           Modifier
@@ -186,7 +210,7 @@ private fun LedgerTabBar(tab: Int, openTasks: Int, onSelect: (Int) -> Unit) {
             .heightIn(min = 56.dp)
             .drawBehind { if (selected) drawRect(l.accent, size = Size(size.width, 3.dp.toPx())) }
             .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(i) })
-            .then(if (i == 2 && openTasks > 0) Modifier.semantics { contentDescription = "Tasks, $openTasks open" } else Modifier),
+            .then(if (spec.description != null) Modifier.semantics { contentDescription = spec.description } else Modifier),
           contentAlignment = Alignment.Center,
         ) {
           Text(
@@ -302,9 +326,9 @@ private fun CheckingCard(c: PreSendState.Checking, onSkip: () -> Unit) {
   }
 }
 
-private fun kindLabel(k: String) = when (k) { "home_address" -> "home address"; "health" -> "health details"; else -> k }
+internal fun kindLabel(k: String) = when (k) { "home_address" -> "home address"; "health" -> "health details"; else -> k }
 
-private fun photoLabel(p: String) = when (p) {
+internal fun photoLabel(p: String) = when (p) {
   "too_dark" -> "The photo looks too dark to use."
   "blurry" -> "The photo looks blurry."
   "person_identifiable" -> "A face may be recognisable in the photo."
@@ -492,7 +516,7 @@ private fun ReportCard(vm: FieldViewModel, s: UiState, o: FieldObservation) {
 }
 
 @Composable
-private fun LedgerFilterChip(selected: Boolean, onClick: () -> Unit, label: String) {
+internal fun LedgerFilterChip(selected: Boolean, onClick: () -> Unit, label: String) {
   val l = Ledger.colors
   FilterChip(
     selected, onClick, { Text(label, style = MaterialTheme.typography.bodySmall) },
