@@ -2,7 +2,7 @@ package org.beacongrid.mesh
 
 /**
  * Deterministic read model for the field app, a subset of packages/mesh-core/src/projection.ts
- * (reports, tasks, chat messages, broadcasts and device names).
+ * (reports, tasks, chat messages, broadcasts, device names, team roster and roll calls).
  * Every device derives the same view from the same set of events, whatever their order.
  */
 data class AiOutput(
@@ -111,6 +111,9 @@ data class IncidentView(
   val broadcasts: Map<String, BroadcastView> = emptyMap(),
   /** Human-readable names devices gave themselves (device.named); the latest wins. */
   val deviceNames: Map<String, DeviceName> = emptyMap(),
+  /** Every device heard from (seed authors excluded): last event, last known position. */
+  val team: Map<String, TeamMemberView> = emptyMap(),
+  val rollCalls: Map<String, RollCallView> = emptyMap(),
 )
 
 data class DeviceName(val name: String, val at: String)
@@ -233,7 +236,8 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
       }
     }
   }
-  return IncidentView(obs.mapValues { (_, o) -> o.copy(cloudAccepted = o.createdEventId in accepted) }, tasks, accepted, messages, broadcasts, names)
+  val (team, rollCalls) = projectTeam(sorted)
+  return IncidentView(obs.mapValues { (_, o) -> o.copy(cloudAccepted = o.createdEventId in accepted) }, tasks, accepted, messages, broadcasts, names, team, rollCalls)
 }
 
 enum class DeliveryState(val label: String) { LOCAL_ONLY("Only on this phone"), PEER_RECEIVED("Reached a peer"), CLOUD_ACCEPTED("Safe in the cloud") }

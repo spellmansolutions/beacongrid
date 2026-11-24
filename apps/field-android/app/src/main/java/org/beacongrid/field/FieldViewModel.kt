@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
+import android.os.BatteryManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.lifecycle.AndroidViewModel
@@ -26,6 +27,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.beacongrid.mesh.AiOutput
@@ -51,6 +54,12 @@ import org.beacongrid.mesh.projectIncident
 import org.beacongrid.mesh.isoTimestamp
 import org.beacongrid.mesh.ulid
 import org.beacongrid.mesh.EventSigner
+import org.beacongrid.mesh.EventEnvelope
+import org.beacongrid.mesh.RollCallView
+import org.beacongrid.mesh.Team
+import org.beacongrid.mesh.simDistance
+import org.beacongrid.mesh.simLocation
+import org.beacongrid.mesh.toJson
 
 sealed interface AiState {
   data object Working : AiState
@@ -130,7 +139,14 @@ data class UiState(
   /** "Read up to" for this incident's chat (ISO time; empty = nothing read yet). Kept on this phone only. */
   val chatReadAt: String = "",
   val catchUp: CatchUpState? = null,
+  /** "Share my location with the team" (Status screen; off by default, saved on the phone). */
+  val sharing: Boolean = false,
+  /** This device's position in RadioSim (metres, x east, y south); null until RadioSim sends one. */
+  val simPosition: Pair<Double, Double>? = null,
 ) {
+  /** The most recent roll call in this journal, if any. */
+  val latestRollCall: RollCallView? get() = view.rollCalls.values.maxWithOrNull(compareBy({ it.at }, { it.eventId }))
+  fun answered(rc: RollCallView): Boolean = deviceId in rc.answers
   /** RadioSim's simulated uplink when connected to it; the real network otherwise. */
   val uplink: Boolean get() = if (radio == RadioSimTransport.Status.OPEN) simUplink && networkUp else networkUp
   val myReports: List<FieldObservation> get() = view.observations.values.filter { it.authorDeviceId == deviceId }.sortedByDescending { it.occurredAt }
@@ -190,7 +206,16 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   private fun chatReadKey() = "chatReadAt.$incidentId"
   /** The name typed on the Status screen, cleaned; re-published into each new incident journal. */
   private var deviceName: String = cleanDeviceName(prefs.getString("deviceName", null))
-  private val _state = MutableStateFlow(UiState(deviceId = deviceId, deviceName = deviceName, incidentId = incidentId, chatReadAt = prefs.getString("chatReadAt.$incidentId", null) ?: ""))
+  /** Location sharing (opt-in): check-ins carry this phone's position while on. */
+  private var sharing: Boolean = prefs.getBoolean("shareLocation", false)
+  private val _state = MutableStateFlow(UiState(deviceId = deviceId, deviceName = deviceName, incidentId = incidentId, chatReadAt = prefs.getString("chatReadAt.$incidentId", null) ?: "", sharing = sharing))
+  /** Guards the check-in bookkeeping below, so a timer, a move and a roll call never double up. */
+  private val teamLock = Mutex()
+  /** This journal's last check-in with a location from this phone (time, RadioSim position); null = none yet. */
+  private var lastCheckinAt: Instant? = null
+  private var lastCheckinPos: Pair<Double, Double>? = null
+  /** Roll calls being answered in this journal (the journal itself says which were answered). */
+  private val answering = HashSet<String>()
   /** Completed once RadioSim has said which demo run is live and this phone has joined it. */
   private val runKnown = CompletableDeferred<Unit>()
   val state: StateFlow<UiState> = _state.asStateFlow()
@@ -217,6 +242,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
       say(model.label)
       while (true) {
         delay(10_000)
+        maybeCheckIn()
         val now = FieldAI.modelState()
         if (now != _state.value.model) {
           _state.update { it.copy(model = now) }
@@ -250,10 +276,17 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(radio = s, peers = if (s == RadioSimTransport.Status.OPEN) it.peers else emptyList()) }
         if (s != before && s != RadioSimTransport.Status.CONNECTING) say(if (s == RadioSimTransport.Status.OPEN) "Mesh radio on (RadioSim)" else "Mesh radio off")
       },
-      onEnv = { on, run ->
-        if (run != null) viewModelScope.launch {
-          if (run != incidentId) switchIncident(run)
-          runKnown.complete(Unit)
+      onEnv = { on, run, pos ->
+        // In order: join the announced run first, so a check-in for the new position lands in its journal.
+        if (run != null || pos != null) viewModelScope.launch {
+          if (run != null) {
+            if (run != incidentId) switchIncident(run)
+            runKnown.complete(Unit)
+          }
+          if (pos != null) {
+            _state.update { it.copy(simPosition = pos) }
+            maybeCheckIn()
+          }
         }
         if (on != _state.value.simUplink) say(if (on) "Uplink restored (RadioSim)" else "Uplink cut (RadioSim)")
         _state.update { it.copy(simUplink = on) }
@@ -289,6 +322,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
           if (e.event.eventType == "broadcast.issued") say("${if (p["priority"]?.string == "urgent") "Urgent broadcast" else "Broadcast"} from ${p["issuedBy"]?.string}")
         }
         refresh()
+        if (from != null && e.event.eventType == "rollcall.requested" && e.event.authorDeviceId != deviceId) answerRollCall(e.event)
       }
       is MeshEvent.Blob, is MeshEvent.Ack -> refresh()
       is MeshEvent.Peers -> _state.update { it.copy(peers = e.peers.filter { p -> p.compatible }) }
@@ -317,7 +351,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
    * Save tapped: check the report on this phone before it is sealed into the journal. With
    * Gemini Nano, one on-device call (never the cloud); without it, the rules alone. Nothing
    * found: sealed as before. Otherwise the responder reviews the findings.
-   * [at] pins the simulated location (scripted takes); otherwise a random spot near the incident centre.
+   * [at] pins the simulated location (scripted takes); otherwise the RadioSim position, else a random spot near the incident centre.
    * [scripted] (debug runs, nobody can tap): applies a redaction if personal details were found, else sends as is.
    */
   fun saveReport(note: String, personRelated: Boolean, photo: ByteArray?, at: Pair<Double, Double>? = null, scripted: Boolean = false) {
@@ -325,11 +359,9 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     checkJob = viewModelScope.launch {
       ready.await()
       val jpeg = photo?.let { withContext(Dispatchers.Default) { downscale(it) } }
-      // Demo location near the simulated incident centre; flagged as simulated everywhere.
-      val draft = Draft(
-        note.trim().take(280), personRelated, jpeg,
-        at?.first ?: (37.7749 + Random.nextDouble(-0.004, 0.004)), at?.second ?: (-122.4194 + Random.nextDouble(-0.004, 0.004)),
-      )
+      // Simulated location (RadioSim position, else near the incident centre); flagged as simulated everywhere.
+      val (lat, lon) = at ?: here()
+      val draft = Draft(note.trim().take(280), personRelated, jpeg, lat, lon)
       val local = _state.value.model == FieldAI.ModelState.AVAILABLE
       _state.update { it.copy(preSend = PreSendState.Checking(draft, local)) }
       var result = check(draft, local)
@@ -452,11 +484,9 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     chatJob = viewModelScope.launch {
       ready.await()
       val jpeg = photo?.let { withContext(Dispatchers.Default) { downscale(it) } }
-      // Demo location near the simulated incident centre; flagged as simulated everywhere.
-      val draft = ChatDraft(
-        text.trim().take(500), to?.takeIf { it.isNotBlank() && it != "all" }, personRelated, jpeg, replyTo,
-        37.7749 + Random.nextDouble(-0.004, 0.004), -122.4194 + Random.nextDouble(-0.004, 0.004),
-      )
+      // Simulated location (RadioSim position, else near the incident centre); flagged as simulated everywhere.
+      val (lat, lon) = here()
+      val draft = ChatDraft(text.trim().take(500), to?.takeIf { it.isNotBlank() && it != "all" }, personRelated, jpeg, replyTo, lat, lon)
       if (draft.text.isEmpty() && draft.jpeg == null) return@launch
       if (draft.personRelated) {
         say("Message about a person: no check, stays off the cloud")
@@ -722,11 +752,14 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     withContext(Dispatchers.IO) { store = FileStore(journalDir) }
     _state.update { it.copy(incidentId = run, ai = emptyMap(), catchUp = null, chatReadAt = prefs.getString(chatReadKey(), null) ?: "") }
     makeNode(_state.value.model)
+    // A new journal has no check-ins or roll-call answers from this phone yet.
+    teamLock.withLock { clearCheckins() }
     refresh()
     // A new journal: carry this phone's name into it.
     publishName()
     connectRadio()
     say("Joined demo run $run")
+    maybeCheckIn()
   }
 
   fun reset() = viewModelScope.launch {
@@ -737,11 +770,99 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     }
     _state.update { it.copy(ai = emptyMap()) }
     makeNode(_state.value.model)
+    teamLock.withLock { clearCheckins() }
     refresh()
     publishName()
     connectRadio()
     say("Journal reset")
+    maybeCheckIn()
   }
+
+  // ---- location sharing, check-ins and roll calls --------------------------------------
+
+  /**
+   * The Status-screen switch. On: check in now (reason start) once a position is known, then every
+   * [Team.CHECKIN_INTERVAL_MS] and on moving [Team.CHECKIN_MOVE_M]. Off: one check-in without a location.
+   */
+  fun setSharing(on: Boolean) {
+    if (on == sharing) return
+    sharing = on
+    prefs.edit().putBoolean("shareLocation", on).apply()
+    _state.update { it.copy(sharing = on) }
+    viewModelScope.launch {
+      ready.await()
+      if (on) {
+        teamLock.withLock { lastCheckinAt = null; lastCheckinPos = null }
+        say(if (_state.value.simPosition == null) "Location sharing on: waiting for a position from RadioSim" else "Location sharing on")
+        maybeCheckIn()
+      } else {
+        teamLock.withLock { checkIn("sharing_off", null, null) }
+        say("Location sharing off: told the team")
+      }
+    }
+  }
+
+  private fun clearCheckins() {
+    lastCheckinAt = null
+    lastCheckinPos = null
+    answering.clear()
+  }
+
+  /** While sharing: check in at start, after the interval, or after moving far enough. */
+  private suspend fun maybeCheckIn() {
+    if (!ready.isCompleted) return
+    teamLock.withLock {
+      if (!sharing) return
+      val pos = _state.value.simPosition ?: return
+      val last = lastCheckinAt
+      val lastPos = lastCheckinPos
+      val reason = when {
+        last == null || lastPos == null -> "start"
+        simDistance(pos, lastPos) >= Team.CHECKIN_MOVE_M -> "moved"
+        Instant.now().toEpochMilli() - last.toEpochMilli() >= Team.CHECKIN_INTERVAL_MS -> "interval"
+        else -> return
+      }
+      checkIn(reason, pos, null)
+      say("Checked in with the team (${if (reason == "start") "sharing on" else reason})")
+    }
+  }
+
+  /** Auto-answer a peer's roll call once per journal; the answer carries a location only while sharing. */
+  private suspend fun answerRollCall(e: EventEnvelope) {
+    val id = e.payload["rollCallId"]?.string?.takeIf { it.isNotEmpty() } ?: return
+    val by = e.payload["issuedBy"]?.string?.takeIf { it.isNotEmpty() }?.take(60) ?: return
+    teamLock.withLock {
+      if (e.incidentId != incidentId || id in answering) return
+      if (_state.value.view.rollCalls[id]?.answers?.containsKey(deviceId) == true) return
+      answering += id
+      checkIn("rollcall", if (sharing) _state.value.simPosition else null, id)
+    }
+    say("Answered roll call from $by")
+  }
+
+  /** Append one device.checkin. Call with [teamLock] held. [pos] null = no location (sharing off). */
+  private suspend fun checkIn(reason: String, pos: Pair<Double, Double>?, rollCallId: String?) {
+    val payload = linkedMapOf<String, Json>("reason" to Json.of(reason))
+    if (pos != null) payload["location"] = simLocation(pos.first, pos.second).toJson()
+    battery()?.let { payload["battery"] = Json.of(it) }
+    if (rollCallId != null) payload["rollCallId"] = Json.of(rollCallId)
+    withContext(Dispatchers.IO) { node.append("device.checkin", payload) }
+    if (pos != null) {
+      lastCheckinAt = Instant.now()
+      lastCheckinPos = pos
+    }
+    refresh()
+  }
+
+  /** Battery percentage, or null when the phone cannot say. */
+  private fun battery(): Int? = runCatching {
+    getApplication<Application>().getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+  }.getOrNull()?.takeIf { it in 1..100 }
+
+  /** Where this phone is (lat, lon): its RadioSim position when known, else a random spot near the incident centre. */
+  private fun here(): Pair<Double, Double> = _state.value.simPosition?.let { (x, y) ->
+    simLocation(x, y).let { it.latE7 / 1e7 to it.lonE7 / 1e7 }
+  } ?: ((Team.SIM_CENTRE_LAT + Random.nextDouble(-0.004, 0.004)) to (Team.SIM_CENTRE_LON + Random.nextDouble(-0.004, 0.004)))
 
   suspend fun photo(hash: String): Bitmap? = withContext(Dispatchers.IO) {
     store.getBlob(hash)?.second?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }

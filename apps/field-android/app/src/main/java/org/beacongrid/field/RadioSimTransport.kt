@@ -23,8 +23,12 @@ class RadioSimTransport(
   private val url: String,
   private val label: String,
   private val onStatus: (Status) -> Unit,
-  /** Simulated uplink on/off, and the demo run every device should be in (null before one). */
-  private val onEnv: (Boolean, String?) -> Unit,
+  /**
+   * Simulated uplink on/off, the demo run every device should be in (null before one), and this
+   * device's position in RadioSim in metres (x east, y south; null from an older RadioSim).
+   * Resent whenever the device is moved in RadioSim.
+   */
+  private val onEnv: (Boolean, String?, Pair<Double, Double>?) -> Unit,
 ) {
   enum class Status { CONNECTING, OPEN, CLOSED }
 
@@ -75,7 +79,12 @@ class RadioSimTransport(
           val msg = WireMessage.fromJson(m["data"] ?: return) ?: return
           node.receive(from, msg)
         }
-        "env" -> onEnv(m["internet"]?.bool == true, m["incidentId"]?.string)
+        "env" -> {
+          val pos = m["position"]
+          val x = pos?.get("x")?.number
+          val y = pos?.get("y")?.number
+          onEnv(m["internet"]?.bool == true, m["incidentId"]?.string, if (x != null && y != null) x to y else null)
+        }
       }
     }
 

@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -107,12 +108,14 @@ class MainActivity : ComponentActivity() {
    *     [--es autoreport_photo files/x.jpg] [--es autoreport_lat 37.77 --es autoreport_lon -122.41] [--ez autoreport_person true] [--ez autoack true] [--es radiosim ws://...]
    *   adb shell am start -n org.beacongrid.field/.MainActivity --es automessage "'text'"   (one chat message to everyone, once the live run is known)
    *   adb shell am start -n org.beacongrid.field/.MainActivity --es devicename "'Sam · team B'"   (save and publish this phone's name)
+   *   adb shell am start -n org.beacongrid.field/.MainActivity --ez share true   (turn location sharing on; false turns it off)
    */
   private fun scriptedRun() {
     val x = intent ?: return
     x.getStringExtra("radiosim")?.let { vm.connectRadio(it) }
     if (x.getBooleanExtra("autoack", false)) vm.autoAcknowledge = true
     x.getStringExtra("devicename")?.let { vm.setDeviceName(it) }
+    if (x.hasExtra("share")) vm.setSharing(x.getBooleanExtra("share", false))
     // The pre-send check runs as usual; with nobody to tap, a redaction is applied if one is offered.
     x.getStringExtra("automessage")?.takeIf { it.isNotBlank() }?.let { vm.scriptedMessage(it) }
     val note = x.getStringExtra("autoreport") ?: return
@@ -126,6 +129,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private val TIME = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
+private val HHMM = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
 
 @Composable
 fun FieldScreen(vm: FieldViewModel) {
@@ -180,6 +184,13 @@ private fun LedgerHeader(title: String, s: UiState) {
         }
       }
       StatusStrip(s)
+      // Shown on every tab while this phone's position goes to the team.
+      if (s.sharing) {
+        LedgerStrip(
+          listOf(StripCell("Sharing location", Ledger.colors.accent)),
+          Modifier.semantics(mergeDescendants = true) { contentDescription = "Sharing your location with the team" },
+        )
+      }
     }
     LedgerRule(thickness = 2.dp)
   }
@@ -654,6 +665,7 @@ private fun StatusTab(vm: FieldViewModel, s: UiState) {
         if (!s.uplink) LedgerBadge("Uplink cut", l.danger, filled = true)
       }
     }
+    TeamCard(vm, s)
     LedgerCard(header = "Mesh (simulated radio): ${if (radioOn) "on" else "off"}", headerColor = if (radioOn) l.ink else l.danger, headerIsHeading = true) {
       if (s.peers.isEmpty()) Text("No peers in range", color = l.muted)
       s.peers.forEach { p ->
@@ -685,6 +697,46 @@ private fun StatusTab(vm: FieldViewModel, s: UiState) {
       ) { Text("Delete every report on this phone?") }
     } else {
       LedgerButton("Reset demo journal", onClick = { confirmReset = true })
+    }
+  }
+}
+
+/** Location sharing (opt-in) and the latest roll call. */
+@Composable
+private fun TeamCard(vm: FieldViewModel, s: UiState) {
+  val l = Ledger.colors
+  LedgerCard(header = "Team", headerIsHeading = true) {
+    Row(
+      Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = s.sharing, role = Role.Switch, onValueChange = { vm.setSharing(it) }),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text("Share my location with the team", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+      Switch(s.sharing, onCheckedChange = null)
+    }
+    Text(
+      "Your position goes to the team over the mesh, never to the cloud. Every device that relays it can read it.",
+      style = MaterialTheme.typography.bodySmall, color = l.muted,
+    )
+    if (s.sharing) {
+      val pos = s.simPosition
+      Text(
+        if (pos == null) "Waiting for a position from RadioSim"
+        else "Position (simulated): ${kotlin.math.abs(pos.first).toInt()} m ${if (pos.first >= 0) "east" else "west"}, " +
+          "${kotlin.math.abs(pos.second).toInt()} m ${if (pos.second >= 0) "south" else "north"} of the staging post",
+        style = MaterialTheme.typography.bodySmall,
+      )
+    }
+    LedgerRule(l.rule)
+    val rc = s.latestRollCall
+    if (rc == null) {
+      Text("No roll call yet", color = l.muted)
+    } else {
+      val time = runCatching { HHMM.format(Instant.parse(rc.at)) }.getOrDefault(rc.at)
+      val answered = s.answered(rc)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Roll call by ${rc.issuedBy} at $time: ${if (answered) "answered" else "not answered yet"}", Modifier.weight(1f))
+        if (answered) LedgerBadge("Answered", l.ondevice) else LedgerBadge("Pending", l.danger)
+      }
     }
   }
 }

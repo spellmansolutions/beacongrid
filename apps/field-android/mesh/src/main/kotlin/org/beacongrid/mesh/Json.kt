@@ -20,6 +20,8 @@ sealed interface Json {
   val string: String? get() = (this as? Str)?.value
   val bool: Boolean? get() = (this as? Bool)?.value
   val long: Long? get() = (this as? Int)?.value
+  /** Any JSON number (integer or not) as a double. */
+  val number: Double? get() = (this as? Int)?.value?.toDouble() ?: (this as? Num)?.value
   val list: List<Json>? get() = (this as? Arr)?.items
   val obj: Map<String, Json>? get() = (this as? Obj)?.fields
   val stringList: List<String> get() = list?.mapNotNull { it.string } ?: emptyList()
