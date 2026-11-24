@@ -36,7 +36,10 @@
         "broadcast.issued",
         "device.named",
         "device.checkin",
-        "rollcall.requested"
+        "rollcall.requested",
+        "sos.raised",
+        "sos.acknowledged",
+        "sos.resolved"
       ]
     },
     "authorDeviceId": { "type": "string", "minLength": 1, "maxLength": 64 },

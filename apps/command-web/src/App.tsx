@@ -29,6 +29,8 @@ function ThemeToggle() {
 import type { CommandNode, Snapshot } from "./state/commandNode.ts";
 import { BroadcastBanner, ChatPanel, unreadCount } from "./ui/ChatPanel.tsx";
 import { TeamPanel, rosterFor, useMinuteClock } from "./ui/TeamPanel.tsx";
+import { SosAlert, activeSos } from "./ui/SosAlert.tsx";
+import { deviceLabel } from "@beacongrid/mesh-core";
 import { ActivityLog } from "./ui/ActivityLog.tsx";
 import { AddReport } from "./ui/AddReport.tsx";
 import { Inspector } from "./ui/Inspector.tsx";
@@ -132,11 +134,27 @@ export function App({ node }: { node: CommandNode }) {
   >("obs");
 
   const now = useMinuteClock();
+  const [focus, setFocus] = useState<{
+    lon: number;
+    lat: number;
+    key: string;
+  } | null>(null);
   const roster = rosterFor(snap, now);
   const overdue = roster.filter((r) => r.state === "overdue").length;
   const teamMarkers = useMemo(
-    () =>
-      roster
+    () => [
+      ...activeSos(snap)
+        .filter((s) => s.location)
+        .map((s) => ({
+          id: `sos:${s.sosId}`,
+          label: deviceLabel(snap.view, s.deviceId),
+          lon: s.location!.lonE7 / 1e7,
+          lat: s.location!.latE7 / 1e7,
+          overdue: false,
+          sos: true,
+          ageMin: 0,
+        })),
+      ...roster
         .filter((r) => r.member.position)
         .map((r) => ({
           id: r.deviceId,
@@ -146,6 +164,7 @@ export function App({ node }: { node: CommandNode }) {
           overdue: r.state === "overdue",
           ageMin: r.positionAgeMin ?? 0,
         })),
+    ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [snap.view, snap.peers, now, snap.overdueMin],
   );
@@ -203,6 +222,18 @@ export function App({ node }: { node: CommandNode }) {
         navigation, medical triage or structural assessment. All incident data
         is simulated.
       </div>
+      <SosAlert
+        snap={snap}
+        node={node}
+        onLocate={(s) =>
+          s.location &&
+          setFocus({
+            lon: s.location.lonE7 / 1e7,
+            lat: s.location.latE7 / 1e7,
+            key: `${s.sosId}:${Date.now()}`,
+          })
+        }
+      />
       <BroadcastBanner snap={snap} />
       <main className="main">
         <section className="panel queue" aria-label="Reports, leads and tasks">
@@ -267,6 +298,7 @@ export function App({ node }: { node: CommandNode }) {
             selectedId={selectedId}
             onSelect={setSelected}
             team={teamMarkers}
+            focus={focus}
           />
         </section>
         <Inspector obs={selected} snap={snap} node={node} />

@@ -38,6 +38,8 @@ const { values: args } = parseArgs({
     // Share location like a phone with sharing on: check in at start, on moving 100 m in RadioSim,
     // and in answer to a roll call.
     checkin: { type: 'boolean', default: false },
+    // Raise a call for help once the device knows its position, e.g. --sos injured
+    sos: { type: 'string', default: '' },
     lat: { type: 'string', default: String(37.7749 + (Math.random() - 0.5) * 0.01) },
     lon: { type: 'string', default: String(-122.4194 + (Math.random() - 0.5) * 0.01) },
   },
@@ -64,6 +66,7 @@ node.on('ack', (eventId, peer) => log(`delivered ${eventId.slice(-6)} to ${peer}
 node.on('rejected', (reason, from) => log(`rejected from ${from}: ${reason}`));
 const myEvents = new Set<string>();
 let lastPos: { x: number; y: number } | null = null;
+let sosRaised = false;
 let checkedAt: { x: number; y: number } | null = null;
 const checkIn = (reason: string, rollCallId?: string) =>
   node.append('device.checkin', {
@@ -122,9 +125,15 @@ const radio = connectRadioSim(node, {
   platform: 'node',
   onStatus: (s) => log(`radio ${s}`),
   onEnv: ({ position }) => {
-    if (!args.checkin || !position) return;
+    if (!position || (!args.checkin && !args.sos)) return;
     lastPos = position;
-    if (!checkedAt || Math.hypot(position.x - checkedAt.x, position.y - checkedAt.y) >= CHECKIN_MOVE_M) {
+    if (args.sos && !sosRaised) {
+      sosRaised = true;
+      void node
+        .append('sos.raised', { sosId: `sos-${ulid(Date.now()).slice(-10).toLowerCase()}`, location: simLocation(position.x, position.y), reasons: args.sos.split(','), note: '' })
+        .then(() => log(`SOS raised (${args.sos})`));
+    }
+    if (args.checkin && (!checkedAt || Math.hypot(position.x - checkedAt.x, position.y - checkedAt.y) >= CHECKIN_MOVE_M)) {
       checkedAt = position;
       void checkIn('moved').then(() => log(`checked in at ${position.x},${position.y} m`));
     }

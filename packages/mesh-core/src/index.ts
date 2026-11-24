@@ -15,11 +15,12 @@ export {
   fromBase64Url,
 } from './signing.ts';
 export type { EventSigner, ParsedSignature, Provenance, AuthorKeys } from './signing.ts';
-export { SIM_CENTRE, simLocation, CHECKIN_INTERVAL_MS, CHECKIN_MOVE_M } from './team.ts';
+export { SIM_CENTRE, simLocation, CHECKIN_INTERVAL_MS, CHECKIN_MOVE_M, distanceAndDirection } from './team.ts';
 export { MemoryStore } from './store.ts';
 export type { JournalStore } from './store.ts';
 export { MeshNode } from './node.ts';
 export type { MeshNodeOptions, MeshNodeEvents, PeerInfo } from './node.ts';
+export { SOS_REASONS } from './projection.ts';
 export { projectIncident, deliveryState, deviceLabel, cleanDeviceName } from './projection.ts';
 export type {
   IncidentView,
@@ -32,5 +33,7 @@ export type {
   BroadcastView,
   TeamMemberView,
   RollCallView,
+  SosView,
+  SosReason,
   DeliveryState,
 } from './projection.ts';

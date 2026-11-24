@@ -215,3 +215,19 @@ test('briefing prompt leads with overdue responders when there are any', async (
   assert.match(some, /Overdue responders .*"minutesSilent":22.*headline/s);
   assert.doesNotMatch(some, /android|Sam/, 'no names or ids go to the model');
 });
+
+test('active calls for help come before overdue responders in the briefing prompt', async () => {
+  const { briefingInput, briefingPrompt } = await import('../src/ai/briefing.ts');
+  const p = briefingPrompt(
+    briefingInput([], { lat: 37.7749, lon: -122.4194 }, undefined, [{ minutesSilent: 22, lastPositionMetres: '1 E, 2 N' }], [{ minutesAgo: 3, positionMetres: '100 E, 0 N', reasons: ['injured'] }]),
+  );
+  assert.ok(p.indexOf('CALLS FOR HELP') >= 0 && p.indexOf('CALLS FOR HELP') < p.indexOf('Overdue responders'));
+});
+
+test('active calls for help come before overdue responders in the briefing prompt', async () => {
+  const { briefingInput, briefingPrompt } = await import('../src/ai/briefing.ts');
+  const p = briefingPrompt(
+    briefingInput([], { lat: 37.7749, lon: -122.4194 }, undefined, [{ minutesSilent: 22, lastPositionMetres: '1 E, 2 N' }], [{ minutesAgo: 3, positionMetres: '100 E, 0 N', reasons: ['injured'] }]),
+  );
+  assert.ok(p.indexOf('CALLS FOR HELP') >= 0 && p.indexOf('CALLS FOR HELP') < p.indexOf('Overdue responders'));
+});

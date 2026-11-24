@@ -25,6 +25,12 @@ export function rosterFor(snap: Snapshot, now: Date): TeamRow[] {
 }
 
 function StateCell({ r, snap }: { r: TeamRow; snap: Snapshot }) {
+  if (
+    [...snap.view.sos.values()].some(
+      (x) => !x.resolved && x.deviceId === r.deviceId,
+    )
+  )
+    return <span className="badge danger">SOS · NEEDS HELP</span>;
   if (r.state === "in-range")
     return <span className="badge ondevice">IN RANGE</span>;
   if (r.state === "overdue")

@@ -112,6 +112,8 @@ export interface IncidentView {
   /** Every device heard from (seed authors excluded): last event, last known position. */
   team: Map<string, TeamMemberView>;
   rollCalls: Map<string, RollCallView>;
+  /** Calls for help, active and resolved. */
+  sos: Map<string, SosView>;
   /** Human-readable names devices gave themselves (device.named); the latest wins. */
   deviceNames: Map<string, { name: string; at: string }>;
   cloudAcceptedEventIds: Set<string>;
@@ -128,6 +130,25 @@ export interface TeamMemberView {
   sharing: boolean;
 }
 
+type Location = { latE7: number; lonE7: number; accuracyM: number; simulated: boolean };
+
+export const SOS_REASONS = ['injured', 'trapped', 'lost', 'medical', 'danger'] as const;
+export type SosReason = (typeof SOS_REASONS)[number];
+
+export interface SosView {
+  sosId: string;
+  eventId: string;
+  deviceId: string;
+  at: string;
+  location: Location | null;
+  battery: number | null;
+  reasons: SosReason[];
+  note: string;
+  acks: { by: string; deviceId: string; at: string }[];
+  /** Set when the caller says they are OK, or a named person says help reached them. */
+  resolved: { by: string; deviceId: string; at: string; note: string } | null;
+}
+
 export interface RollCallView {
   rollCallId: string;
   eventId: string;
@@ -137,7 +158,6 @@ export interface RollCallView {
   answers: Map<string, string>;
 }
 
-type Location = { latE7: number; lonE7: number; accuracyM: number; simulated: boolean };
 
 function locationOf(v: unknown): Location | null {
   const loc = v as Record<string, unknown> | undefined;
@@ -183,6 +203,7 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
     deviceNames: new Map(),
     team: new Map(),
     rollCalls: new Map(),
+    sos: new Map(),
     cloudAcceptedEventIds: new Set(),
   };
   const sorted = [...events].sort(byTimeThenId);
@@ -342,18 +363,57 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
       view.rollCalls.set(str(p.rollCallId), { rollCallId: str(p.rollCallId), eventId: e.eventId, issuedBy: str(p.issuedBy).slice(0, 60), at: e.occurredAt, answers: new Map() });
     }
   }
+  // Calls for help. A resolution counts from the caller, or from anyone who names themselves.
+  for (const e of sorted) {
+    const p = e.payload;
+    const id = str(p.sosId);
+    if (!id) continue;
+    if (e.eventType === 'sos.raised' && !view.sos.has(id)) {
+      view.sos.set(id, {
+        sosId: id,
+        eventId: e.eventId,
+        deviceId: e.authorDeviceId,
+        at: e.occurredAt,
+        location: locationOf(p.location),
+        battery: typeof p.battery === 'number' && p.battery >= 0 && p.battery <= 100 ? Math.round(p.battery) : null,
+        reasons: strArr(p.reasons).filter((r): r is SosReason => (SOS_REASONS as readonly string[]).includes(r)),
+        note: str(p.note).slice(0, 140),
+        acks: [],
+        resolved: null,
+      });
+    }
+  }
+  for (const e of sorted) {
+    const p = e.payload;
+    const s = view.sos.get(str(p.sosId));
+    if (!s) continue;
+    const by = str(p.by).slice(0, 60);
+    if (e.eventType === 'sos.acknowledged' && by && !s.acks.some((a) => a.deviceId === e.authorDeviceId)) {
+      s.acks.push({ by, deviceId: e.authorDeviceId, at: e.occurredAt });
+    } else if (e.eventType === 'sos.resolved' && !s.resolved && (e.authorDeviceId === s.deviceId || by)) {
+      s.resolved = { by: by || 'the caller', deviceId: e.authorDeviceId, at: e.occurredAt, note: str(p.note).slice(0, 140) };
+    }
+  }
+
   for (const e of sorted) {
     if (e.authorDeviceId.startsWith('seed-')) continue;
     const p = e.payload;
     let m = view.team.get(e.authorDeviceId);
     if (!m) view.team.set(e.authorDeviceId, (m = { deviceId: e.authorDeviceId, lastEventAt: e.recordedAt, position: null, battery: null, sharing: true }));
     if (e.recordedAt > m.lastEventAt) m.lastEventAt = e.recordedAt;
-    const source = e.eventType === 'device.checkin' ? 'checkin' : e.eventType === 'observation.created' ? 'report' : e.eventType === 'message.posted' ? 'message' : null;
+    const source =
+      e.eventType === 'device.checkin' || e.eventType === 'sos.raised'
+        ? 'checkin'
+        : e.eventType === 'observation.created'
+          ? 'report'
+          : e.eventType === 'message.posted'
+            ? 'message'
+            : null;
     if (!source) continue;
     // Person-related reports carry where the person is, not where the responder is.
     if (source === 'report' && p.privacyClass === 'person_related') continue;
     const loc = locationOf(p.location);
-    if (source === 'checkin') {
+    if (e.eventType === 'device.checkin') {
       m.sharing = !!loc;
       if (typeof p.battery === 'number' && p.battery >= 0 && p.battery <= 100) m.battery = Math.round(p.battery);
       const rc = view.rollCalls.get(str(p.rollCallId));

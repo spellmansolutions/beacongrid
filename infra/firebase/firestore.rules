@@ -119,7 +119,7 @@ service cloud.firestore {
         && d.incidentId == incidentId
         && d.eventType in ['observation.created', 'observation.confirmed', 'ai.suggestion',
                            'sync.cloud_accepted', 'lead.proposed', 'lead.disposition',
-                           'task.created', 'task.status', 'message.posted', 'broadcast.issued', 'device.named', 'device.checkin', 'rollcall.requested']
+                           'task.created', 'task.status', 'message.posted', 'broadcast.issued', 'device.named', 'device.checkin', 'rollcall.requested', 'sos.raised', 'sos.acknowledged', 'sos.resolved']
         && d.authorDeviceId is string && d.authorDeviceId.size() <= 64
         && d.occurredAt is string && d.recordedAt is string
         && d.payload is map

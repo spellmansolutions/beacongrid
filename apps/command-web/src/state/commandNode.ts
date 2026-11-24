@@ -367,6 +367,8 @@ export class CommandNode {
         if (!prev || prev.at.getTime() < Date.now() - 1000)
           this.snap.heard.set(e.authorDeviceId, { at: new Date(), via: from });
         this.log("mesh", `Received ${e.eventType} from ${from}`);
+        if (e.eventType === "sos.raised")
+          this.log("warn", `SOS from ${e.authorDeviceId}: needs help`);
       }
       this.queueRefresh();
     });
@@ -567,6 +569,28 @@ export class CommandNode {
   // ---- authoring ---------------------------------------------------------------
 
   /** A report entered at the staging post itself (also how judges try the app without phones). */
+  // ---- calls for help (SOS) ----------------------------------------------------
+
+  /** A named person at this station has seen the call and is acting on it. Travels back to the caller. */
+  async acknowledgeSos(sosId: string): Promise<void> {
+    const by = this.snap.commanderName.trim();
+    if (!by) throw new Error("Enter the commander name first");
+    await this.node.append("sos.acknowledged", { sosId, by });
+    this.log("info", `SOS acknowledged by ${by}`);
+  }
+
+  /** Help reached them: closes the call for everyone. */
+  async resolveSos(sosId: string, note = ""): Promise<void> {
+    const by = this.snap.commanderName.trim();
+    if (!by) throw new Error("Enter the commander name first");
+    await this.node.append("sos.resolved", {
+      sosId,
+      by,
+      note: note.slice(0, 140),
+    });
+    this.log("info", `SOS resolved by ${by}`);
+  }
+
   // ---- team accountability -----------------------------------------------------
 
   setOverdueMin(min: number): void {
@@ -912,6 +936,29 @@ export class CommandNode {
             return {
               minutesSilent: r.silentMin,
               lastPositionMetres: loc ? `${east} E, ${north} N` : "unknown",
+            };
+          }),
+        [...this.snap.view.sos.values()]
+          .filter((x) => !x.resolved)
+          .map((x) => {
+            const loc = x.location;
+            const north = loc
+              ? Math.round((loc.latE7 / 1e7 - INCIDENT_CENTRE.lat) * 111_320)
+              : null;
+            const east = loc
+              ? Math.round(
+                  (loc.lonE7 / 1e7 - INCIDENT_CENTRE.lon) *
+                    111_320 *
+                    Math.cos((INCIDENT_CENTRE.lat * Math.PI) / 180),
+                )
+              : null;
+            return {
+              minutesAgo: Math.max(
+                0,
+                Math.round((Date.now() - Date.parse(x.at)) / 60_000),
+              ),
+              positionMetres: loc ? `${east} E, ${north} N` : "unknown",
+              reasons: x.reasons,
             };
           }),
       );

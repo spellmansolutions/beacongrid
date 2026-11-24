@@ -56,6 +56,9 @@ export interface MeshNodeEvents {
 
 const EVENT_BATCH = 50;
 
+/** Events that travel ahead of everything else when a link opens. */
+export const isUrgent = (e: EventEnvelope) => e.eventType.startsWith('sos.');
+
 /**
  * One device's view of RescueMesh: an append-only journal of immutable events plus
  * store-and-forward sync with whichever peers are currently reachable.
@@ -400,6 +403,8 @@ export class MeshNode {
   }
 
   private sendEvents(peer: PeerState, events: EventEnvelope[]): void {
+    // A call for help jumps the queue: SOS events go in the first batch, whatever the backlog.
+    events = [...events].sort((a, b) => Number(isUrgent(b)) - Number(isUrgent(a)));
     for (let i = 0; i < events.length; i += EVENT_BATCH) {
       const batch = events.slice(i, i + EVENT_BATCH);
       for (const e of batch) peer.knownEvents.add(e.eventId);

@@ -21,7 +21,10 @@ export type EventType =
   | 'broadcast.issued'
   | 'device.named'
   | 'device.checkin'
-  | 'rollcall.requested';
+  | 'rollcall.requested'
+  | 'sos.raised'
+  | 'sos.acknowledged'
+  | 'sos.resolved';
 
 export interface EventEnvelope {
   schemaVersion: number;

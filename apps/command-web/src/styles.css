@@ -851,3 +851,11 @@ label.inline select { width: auto; }
 .team-marker.stale { opacity: 0.7; }
 .team-marker.overdue { border: 2px solid var(--danger); color: var(--danger); font-weight: 600; opacity: 1; }
 .team-marker.overdue::before { background: var(--danger); }
+
+/* ---- SOS ------------------------------------------------------------------------------------- */
+.sos-alert { background: var(--danger); color: var(--on-strong); border-bottom: 3px solid var(--ink); padding: 0.5rem 1rem; display: grid; gap: 0.5rem; }
+.sos-row p { margin: 0; }
+.sos-row .mono { font-size: 0.8125rem; }
+.sos-alert button { background: var(--surface); color: var(--text); border-color: var(--ink); min-height: 2.5rem; }
+.team-marker.sos { background: var(--danger); color: var(--on-strong); border: 3px solid var(--ink); font-weight: 700; font-size: 0.875rem; z-index: 3; }
+.team-marker.sos::before { background: var(--on-strong); }

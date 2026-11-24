@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  MemoryStore,
+  MeshNode,
+  PROTOCOL_VERSION,
   canonicalJson,
   computeContentHash,
   createEnvelope,
@@ -210,4 +213,48 @@ test('team roster: last heard, last known position, sharing, battery; roll-call 
   assert.equal(view.team.get('ios-1')!.sharing, false);
   assert.equal(view.team.get('ios-1')!.position, null);
   assert.deepEqual([...view.rollCalls.get('rc1')!.answers.keys()].sort(), ['android-1', 'ios-1']);
+});
+
+test('SOS: raised with location, acknowledged by a named person, resolved by the caller', async () => {
+  const t = (m: number) => new Date(Date.UTC(2026, 10, 24, 10, m));
+  const mk = (eventType: EventEnvelope['eventType'], author: string, payload: Record<string, unknown>, m: number) =>
+    createEnvelope({ incidentId: INCIDENT, authorDeviceId: author, eventType, payload, now: t(m) });
+  const loc = { latE7: 5, lonE7: 6, accuracyM: 10, simulated: true };
+  const events = [
+    await mk('sos.raised', 'ios-1', { sosId: 's1', location: loc, battery: 40, reasons: ['injured', 'bogus'], note: 'Leg hurt' }, 1),
+    await mk('sos.acknowledged', 'web-1', { sosId: 's1', by: 'Sam' }, 2),
+    await mk('sos.acknowledged', 'web-1', { sosId: 's1', by: 'Sam again' }, 3),
+    await mk('sos.resolved', 'android-1', { sosId: 's1' }, 4), // not the caller, no name: ignored
+    await mk('sos.resolved', 'ios-1', { sosId: 's1', note: 'OK now' }, 5),
+    await mk('device.checkin', 'ios-1', { reason: 'sharing_off' }, 0),
+  ];
+  const view = projectIncident(events.reverse());
+  const s = view.sos.get('s1')!;
+  assert.deepEqual(s.reasons, ['injured']);
+  assert.equal(s.acks.length, 1);
+  assert.equal(s.acks[0].by, 'Sam');
+  assert.equal(s.resolved!.deviceId, 'ios-1');
+  assert.equal(view.team.get('ios-1')!.position!.location.latE7, 5, 'an SOS updates the last known position');
+  assert.equal(view.team.get('ios-1')!.sharing, false, 'without turning routine sharing on');
+});
+
+test('SOS events jump the queue when a link opens', async () => {
+  const a = new MeshNode({ deviceId: 'a', incidentId: INCIDENT, role: 'responder', caps: 'none', store: new MemoryStore() });
+  for (let i = 0; i < 120; i++) await a.append('observation.created', { observationId: `o${i}`, humanStatement: 'x' });
+  const sos = await a.append('sos.raised', { sosId: 's1', reasons: ['trapped'] });
+  const batches: string[][] = [];
+  a.connectPeer('b', { send: (m) => void (m.t === 'events' && batches.push(m.events.map((e) => e.eventId))) });
+  a.receive('b', { t: 'hello', v: PROTOCOL_VERSION, incidentId: INCIDENT, deviceId: 'b', role: 'responder', caps: 'none' });
+  a.receive('b', { t: 'inventory', eventIds: [], blobs: [] });
+  for (let i = 0; i < 20 && !batches.length; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(batches[0][0], sos.eventId);
+});
+
+test('distance and direction for alerts', async () => {
+  const { distanceAndDirection, simLocation } = await import('../src/index.ts');
+  const here = simLocation(0, 0);
+  assert.equal(distanceAndDirection(here, simLocation(0, -120)), '120 m N');
+  assert.equal(distanceAndDirection(here, simLocation(100, 100)), '141 m SE');
+  assert.equal(distanceAndDirection(here, simLocation(5, 5)), 'here');
+  assert.equal(distanceAndDirection(here, simLocation(-2000, 0)), '2.0 km W');
 });

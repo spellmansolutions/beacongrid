@@ -19,3 +19,15 @@ export function simLocation(x: number, y: number, accuracyM = 10) {
 /** How often a sharing phone checks in, and how far it must move to check in early. */
 export const CHECKIN_INTERVAL_MS = 5 * 60_000;
 export const CHECKIN_MOVE_M = 100;
+
+/** "120 m NE": distance and compass direction from one point to another, for alerts. */
+export function distanceAndDirection(from: { latE7: number; lonE7: number }, to: { latE7: number; lonE7: number }): string {
+  const lat1 = from.latE7 / 1e7;
+  const north = (to.latE7 / 1e7 - lat1) * 111_320;
+  const east = ((to.lonE7 - from.lonE7) / 1e7) * 111_320 * Math.cos((lat1 * Math.PI) / 180);
+  const d = Math.round(Math.hypot(north, east));
+  if (d < 15) return 'here';
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const dir = dirs[Math.round(((Math.atan2(east, north) * 180) / Math.PI + 360) / 45) % 8];
+  return `${d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${d} m`} ${dir}`;
+}

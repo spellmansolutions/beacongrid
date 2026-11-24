@@ -116,6 +116,8 @@ export interface TeamMarker {
   lon: number;
   lat: number;
   overdue: boolean;
+  /** A call for help: drawn large and red, above everything. */
+  sos?: boolean;
   ageMin: number;
 }
 
@@ -124,12 +126,19 @@ export function MapView({
   selectedId,
   onSelect,
   team = [],
+  focus = null,
 }: {
   observations: ObservationView[];
   selectedId: string | null;
   onSelect: (id: string) => void;
   team?: TeamMarker[];
+  /** Fly here when it changes (e.g. "Show on map" on a call for help). */
+  focus?: { lon: number; lat: number; key: string } | null;
 }) {
+  useEffect(() => {
+    if (focus && map.current)
+      map.current.flyTo({ center: [focus.lon, focus.lat], zoom: 16 });
+  }, [focus?.key]); // eslint-disable-line react-hooks/exhaustive-deps
   const teamMarkers = useRef(new Map<string, Marker>());
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibreMap | null>(null);
@@ -231,8 +240,10 @@ export function MapView({
       }
       mk.setLngLat([t.lon, t.lat]);
       const el = mk.getElement();
-      el.className = `team-marker${t.overdue ? " overdue" : ""}${t.ageMin >= 10 ? " stale" : ""}`;
-      el.textContent = `${t.label} · ${t.overdue ? "OVERDUE" : `${t.ageMin} MIN`}`;
+      el.className = `team-marker${t.sos ? " sos" : t.overdue ? " overdue" : ""}${!t.sos && t.ageMin >= 10 ? " stale" : ""}`;
+      el.textContent = t.sos
+        ? `SOS · ${t.label}`
+        : `${t.label} · ${t.overdue ? "OVERDUE" : `${t.ageMin} MIN`}`;
       el.setAttribute(
         "aria-label",
         `${t.label}, last position ${t.ageMin} minutes old${t.overdue ? ", overdue" : ""}`,
