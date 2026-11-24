@@ -114,6 +114,11 @@ select, input[type='text'], textarea {
 }
 .queue { grid-area: queue; }
 .mapwrap { grid-area: map; padding: 0; overflow: hidden; position: relative; }
+.replay { position: absolute; z-index: 2; top: 0.5rem; left: 0.5rem; right: 3.25rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 0.4rem 0.6rem; font-size: 0.9rem; }
+.replay:not(.active) { right: auto; }
+.replay.active { border: 2px solid var(--accent); }
+.replay input[type='range'] { width: clamp(8rem, 30vw, 20rem); accent-color: var(--accent); }
 .inspector { grid-area: inspector; }
 .log { grid-area: log; }
 
@@ -204,3 +209,7 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .confirm { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; font-size: 0.9375rem; }
 .confirm > span { max-width: 28rem; }
+.timeline { margin: 0.6rem 0; }
+.timeline summary { cursor: pointer; font-weight: 600; min-height: 2rem; display: flex; align-items: center; }
+.timeline ol { margin: 0.3rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.2rem; }
+.timeline time { font-family: var(--mono); }

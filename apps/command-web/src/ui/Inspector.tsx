@@ -12,6 +12,7 @@ import {
   LIMITS,
 } from "../ai/contract.ts";
 import type { CommandNode, Snapshot } from "../state/commandNode.ts";
+import { observationTimeline } from "../state/replay.ts";
 import {
   label,
   obsTitle,
@@ -279,6 +280,25 @@ export function Inspector({
             : "general"}
         </dd>
       </dl>
+      <details className="timeline">
+        <summary>Timeline</summary>
+        <ol>
+          {observationTimeline(
+            obs,
+            snap.events,
+            snap.receivedAt,
+            snap.deviceId,
+          ).map((t, i) => (
+            <li key={i}>
+              <time dateTime={t.at}>{time(t.at)}</time> {t.label}{" "}
+              <small className="muted">
+                ({t.clock === snap.deviceId ? "this station's" : `${t.clock}'s`}{" "}
+                clock)
+              </small>
+            </li>
+          ))}
+        </ol>
+      </details>
 
       {obs.aiDisagreement && (
         <div className="flag" role="alert">
@@ -388,9 +408,7 @@ function ProvenanceText({
   switch (p.status) {
     case "signed":
       return (
-        <>
-          valid, device key {p.keyId}, the only key this device id has used
-        </>
+        <>valid, device key {p.keyId}, the only key this device id has used</>
       );
     case "unsigned":
       return <>none (an older app version); the content hash still checks</>;

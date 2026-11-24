@@ -148,6 +148,14 @@ holds. It runs on-device first, so it works with the uplink down; with no local 
 the cloud. Every point must cite real reports, person-related reports are only counted, and the
 briefing is shown on the station only, never journaled or sent.
 
+**Replay the run** (top of the map) steps through every event in the order it was recorded on its
+device; the queue, map and leads show the incident as it stood after that event, and Play runs it
+forward. Because the journal is append-only, this is just the projection of the first N events.
+Each report's **Timeline** (in the evidence panel) lists when it happened, was recorded, reached
+this station (this session only), was tagged and by which route, was confirmed, was accepted by the
+cloud, and which tasks cite it, each with the device whose clock gave the time, since field clocks
+are not synchronised. Signature flags during a replay reflect the whole journal.
+
 **After-action record** (bottom of the Briefing tab) exports the run for the debrief: every event
 this station holds, still sealed and signed, plus a GeoJSON layer of the reports with who decided
 each one (a person, or which AI route) and its signature status. `Map layer only` saves just the
