@@ -84,7 +84,10 @@ import org.beacongrid.field.ui.ledgerFieldColors
 import org.beacongrid.mesh.AiOutput
 import org.beacongrid.mesh.DeliveryState
 import org.beacongrid.mesh.FieldObservation
+import org.beacongrid.mesh.MAX_DEVICE_NAME
 import org.beacongrid.mesh.Taxonomy
+import org.beacongrid.mesh.cleanDeviceName
+import org.beacongrid.field.ui.MonoLabel
 
 class MainActivity : ComponentActivity() {
   private val vm: FieldViewModel by viewModels()
@@ -103,11 +106,13 @@ class MainActivity : ComponentActivity() {
    *   adb shell am start -n org.beacongrid.field/.MainActivity --es autoreport "note" \
    *     [--es autoreport_photo files/x.jpg] [--es autoreport_lat 37.77 --es autoreport_lon -122.41] [--ez autoreport_person true] [--ez autoack true] [--es radiosim ws://...]
    *   adb shell am start -n org.beacongrid.field/.MainActivity --es automessage "'text'"   (one chat message to everyone, once the live run is known)
+   *   adb shell am start -n org.beacongrid.field/.MainActivity --es devicename "'Sam · team B'"   (save and publish this phone's name)
    */
   private fun scriptedRun() {
     val x = intent ?: return
     x.getStringExtra("radiosim")?.let { vm.connectRadio(it) }
     if (x.getBooleanExtra("autoack", false)) vm.autoAcknowledge = true
+    x.getStringExtra("devicename")?.let { vm.setDeviceName(it) }
     // The pre-send check runs as usual; with nobody to tap, a redaction is applied if one is offered.
     x.getStringExtra("automessage")?.takeIf { it.isNotBlank() }?.let { vm.scriptedMessage(it) }
     val note = x.getStringExtra("autoreport") ?: return
@@ -166,7 +171,13 @@ private fun LedgerHeader(title: String, s: UiState) {
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title.uppercase(), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = l.ink)
-        if (s.deviceId.isNotBlank()) MonoText(s.deviceId, caps = false, modifier = Modifier.semantics { contentDescription = "Device ${s.deviceId}" })
+        if (s.deviceId.isNotBlank()) {
+          val name = s.view.deviceNames[s.deviceId]?.name
+          MonoText(
+            if (name != null) "$name · ${s.deviceId}" else s.deviceId, caps = false,
+            modifier = Modifier.semantics { contentDescription = if (name != null) "$name, device ${s.deviceId}" else "Device ${s.deviceId}" },
+          )
+        }
       }
       StatusStrip(s)
     }
@@ -505,7 +516,7 @@ private fun ReportCard(vm: FieldViewModel, s: UiState, o: FieldObservation) {
     }
     if (sug != null && o.confirmed == null) {
       RouteChip(sug.route, sug.model)
-      if (sug.inferredByDeviceId != s.deviceId) MonoText("Tagged by ${sug.inferredByDeviceId} over the mesh", caps = false)
+      if (sug.inferredByDeviceId != s.deviceId) MonoText("Tagged by ${s.label(sug.inferredByDeviceId)} over the mesh", caps = false)
       Text("Access ${sug.output.accessState} · ${sug.output.tags.joinToString { Taxonomy.label(it) }}", style = MaterialTheme.typography.bodySmall)
       if (sug.output.summary.isNotBlank()) Text(sug.output.summary, style = MaterialTheme.typography.bodySmall, color = l.muted)
     }
@@ -601,10 +612,22 @@ private fun StatusTab(vm: FieldViewModel, s: UiState) {
   val l = Ledger.colors
   var url by rememberSaveable { mutableStateOf(vm.radioSimUrl) }
   var confirmReset by remember { mutableStateOf(false) }
+  var name by rememberSaveable { mutableStateOf(s.deviceName) }
   val radioOn = s.radio == RadioSimTransport.Status.OPEN
   Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
     LedgerCard(header = "This phone", headerIsHeading = true) {
-      Text("Device ${s.deviceId}", style = MaterialTheme.typography.titleMedium)
+      Text("Device ${s.label(s.deviceId)}", style = MaterialTheme.typography.titleMedium)
+      LedgerRule(l.rule)
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        MonoText("Your name")
+        OutlinedTextField(
+          name, { name = it.take(MAX_DEVICE_NAME) }, Modifier.fillMaxWidth(),
+          label = { Text("Name shown to the team, e.g. Sam · team B") },
+          supportingText = { Text("${name.length} / $MAX_DEVICE_NAME", style = MonoLabel) },
+          singleLine = true, colors = ledgerFieldColors(),
+        )
+        LedgerButton("Save", onClick = { vm.setDeviceName(name); name = cleanDeviceName(name) })
+      }
       LedgerRule(l.rule)
       LedgerField("Incident", s.incidentId, mono = true)
       LedgerRule(l.rule)
@@ -634,7 +657,7 @@ private fun StatusTab(vm: FieldViewModel, s: UiState) {
     LedgerCard(header = "Mesh (simulated radio): ${if (radioOn) "on" else "off"}", headerColor = if (radioOn) l.ink else l.danger, headerIsHeading = true) {
       if (s.peers.isEmpty()) Text("No peers in range", color = l.muted)
       s.peers.forEach { p ->
-        Text("• ${p.deviceId} · ${if (p.caps == "none") "no model" else p.caps + " model"}")
+        Text("• ${s.label(p.deviceId)} · ${if (p.caps == "none") "no model" else p.caps + " model"}")
       }
       OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("RadioSim URL") }, singleLine = true, colors = ledgerFieldColors())
       LedgerButton("Reconnect radio", onClick = { vm.connectRadio(url.trim()) })

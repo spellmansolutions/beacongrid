@@ -43,7 +43,10 @@ import org.beacongrid.mesh.MeshEvent
 import org.beacongrid.mesh.MeshNode
 import org.beacongrid.mesh.MessageView
 import org.beacongrid.mesh.PeerInfo
+import org.beacongrid.mesh.MAX_DEVICE_NAME
+import org.beacongrid.mesh.cleanDeviceName
 import org.beacongrid.mesh.deliveryState
+import org.beacongrid.mesh.deviceLabel
 import org.beacongrid.mesh.projectIncident
 import org.beacongrid.mesh.isoTimestamp
 import org.beacongrid.mesh.ulid
@@ -101,6 +104,8 @@ sealed interface BriefState {
 
 data class UiState(
   val deviceId: String = "",
+  /** The name this phone gave itself (saved on the phone; published as device.named). Empty = none. */
+  val deviceName: String = "",
   val incidentId: String = "",
   /** Where this device's event-signing key lives ("StrongBox", "TEE"), or "none" if unsigned. */
   val keyProtection: String = "none",
@@ -130,6 +135,8 @@ data class UiState(
   val uplink: Boolean get() = if (radio == RadioSimTransport.Status.OPEN) simUplink && networkUp else networkUp
   val myReports: List<FieldObservation> get() = view.observations.values.filter { it.authorDeviceId == deviceId }.sortedByDescending { it.occurredAt }
   val myTasks: List<FieldTask> get() = view.tasks.values.filter { it.assigneeDeviceId == null || it.assigneeDeviceId == deviceId }.sortedByDescending { it.createdAt }
+  /** "Sam · team B (android-38c6)" when that device named itself, else the id alone. */
+  fun label(id: String): String = deviceLabel(view, id)
   fun delivery(o: FieldObservation): DeliveryState = deliveryState(o.createdEventId, acks[o.createdEventId] ?: emptyList(), view)
 
   /** The last 60 messages, oldest first. */
@@ -181,7 +188,9 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     private set
 
   private fun chatReadKey() = "chatReadAt.$incidentId"
-  private val _state = MutableStateFlow(UiState(deviceId = deviceId, incidentId = incidentId, chatReadAt = prefs.getString("chatReadAt.$incidentId", null) ?: ""))
+  /** The name typed on the Status screen, cleaned; re-published into each new incident journal. */
+  private var deviceName: String = cleanDeviceName(prefs.getString("deviceName", null))
+  private val _state = MutableStateFlow(UiState(deviceId = deviceId, deviceName = deviceName, incidentId = incidentId, chatReadAt = prefs.getString("chatReadAt.$incidentId", null) ?: ""))
   /** Completed once RadioSim has said which demo run is live and this phone has joined it. */
   private val runKnown = CompletableDeferred<Unit>()
   val state: StateFlow<UiState> = _state.asStateFlow()
@@ -201,6 +210,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
       makeNode(model)
       ready.complete(Unit)
       refresh()
+      publishName()
       watchNetwork()
       connectRadio()
       say("Journal opened: ${_state.value.myReports.size} reports on this phone")
@@ -275,6 +285,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
           }
           if (e.event.eventType == "task.created") say("New task approved by ${p["approvedBy"]?.string}")
           if (e.event.eventType == "message.posted") say("Message from ${e.event.authorDeviceId}")
+          if (e.event.eventType == "device.named") say("${e.event.authorDeviceId} is now named \"${cleanDeviceName(p["name"]?.string)}\"")
           if (e.event.eventType == "broadcast.issued") say("${if (p["priority"]?.string == "urgent") "Urgent broadcast" else "Broadcast"} from ${p["issuedBy"]?.string}")
         }
         refresh()
@@ -513,9 +524,33 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
         ),
       )
       if (d.replyTo != null) payload["replyTo"] = Json.of(d.replyTo)
+      if (deviceName.isNotEmpty()) payload["authorLabel"] = Json.of(deviceName.take(MAX_DEVICE_NAME))
       node.append("message.posted", payload)
     }
     say("Message to ${d.to ?: "everyone"} saved to the journal")
+    refresh()
+  }
+
+  // ---- device name -------------------------------------------------------------------
+
+  /** Save the name shown to the team on this phone, and publish it once the journal is open. */
+  fun setDeviceName(name: String) {
+    val clean = cleanDeviceName(name)
+    deviceName = clean
+    prefs.edit().putString("deviceName", clean).apply()
+    _state.update { it.copy(deviceName = clean) }
+    viewModelScope.launch {
+      ready.await()
+      publishName()
+    }
+  }
+
+  /** Append device.named only when the saved name differs from this journal's current name for this phone. */
+  private suspend fun publishName() {
+    val name = deviceName
+    if (name == (_state.value.view.deviceNames[deviceId]?.name ?: "")) return
+    withContext(Dispatchers.IO) { node.append("device.named", mapOf("name" to Json.of(name))) }
+    say(if (name.isEmpty()) "Name cleared" else "Name \"$name\" shared with the team")
     refresh()
   }
 
@@ -688,6 +723,8 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     _state.update { it.copy(incidentId = run, ai = emptyMap(), catchUp = null, chatReadAt = prefs.getString(chatReadKey(), null) ?: "") }
     makeNode(_state.value.model)
     refresh()
+    // A new journal: carry this phone's name into it.
+    publishName()
     connectRadio()
     say("Joined demo run $run")
   }
@@ -701,6 +738,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     _state.update { it.copy(ai = emptyMap()) }
     makeNode(_state.value.model)
     refresh()
+    publishName()
     connectRadio()
     say("Journal reset")
   }

@@ -2,7 +2,7 @@ package org.beacongrid.mesh
 
 /**
  * Deterministic read model for the field app, a subset of packages/mesh-core/src/projection.ts
- * (reports, tasks, chat messages and broadcasts).
+ * (reports, tasks, chat messages, broadcasts and device names).
  * Every device derives the same view from the same set of events, whatever their order.
  */
 data class AiOutput(
@@ -109,7 +109,25 @@ data class IncidentView(
   val cloudAccepted: Set<String> = emptySet(),
   val messages: Map<String, MessageView> = emptyMap(),
   val broadcasts: Map<String, BroadcastView> = emptyMap(),
+  /** Human-readable names devices gave themselves (device.named); the latest wins. */
+  val deviceNames: Map<String, DeviceName> = emptyMap(),
 )
+
+data class DeviceName(val name: String, val at: String)
+
+/** A device's display name with its id, or the id alone: "Sam · team B (android-38c6)". */
+fun deviceLabel(view: IncidentView, deviceId: String): String {
+  val n = view.deviceNames[deviceId]?.name
+  return if (!n.isNullOrEmpty()) "$n ($deviceId)" else deviceId
+}
+
+const val MAX_DEVICE_NAME = 40
+private val CONTROL_CHARS = Regex("[\\u0000-\\u001f\\u007f]")
+private val WHITESPACE = Regex("(?U)\\s+")
+
+/** Names are short, single-line and trimmed; anything else is ignored. */
+fun cleanDeviceName(v: String?): String =
+  v?.replace(CONTROL_CHARS, " ")?.replace(WHITESPACE, " ")?.trim()?.take(MAX_DEVICE_NAME) ?: ""
 
 private const val BROADCAST_DEFAULT_MS = 2L * 3600_000
 
@@ -122,6 +140,7 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
   val accepted = HashSet<String>()
   val messages = LinkedHashMap<String, MessageView>()
   val broadcasts = LinkedHashMap<String, BroadcastView>()
+  val names = LinkedHashMap<String, DeviceName>()
 
   for (e in sorted) {
     val p = e.payload
@@ -162,6 +181,12 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
           if (lat != null && lon != null) MessageLocation(lat, lon, l?.get("accuracyM")?.long ?: 0L, l?.get("simulated")?.bool == true) else null,
           e.occurredAt,
         )
+      }
+      "device.named" -> {
+        // A device names only itself: the name is keyed by the event's author. Sorted by time, so
+        // the latest name wins; an empty name clears it.
+        val name = cleanDeviceName(p["name"]?.string)
+        if (name.isNotEmpty()) names[e.authorDeviceId] = DeviceName(name, e.occurredAt) else names.remove(e.authorDeviceId)
       }
       "broadcast.issued" -> {
         // Like a task, a broadcast without a named person behind it is ignored.
@@ -208,7 +233,7 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
       }
     }
   }
-  return IncidentView(obs.mapValues { (_, o) -> o.copy(cloudAccepted = o.createdEventId in accepted) }, tasks, accepted, messages, broadcasts)
+  return IncidentView(obs.mapValues { (_, o) -> o.copy(cloudAccepted = o.createdEventId in accepted) }, tasks, accepted, messages, broadcasts, names)
 }
 
 enum class DeliveryState(val label: String) { LOCAL_ONLY("Only on this phone"), PEER_RECEIVED("Reached a peer"), CLOUD_ACCEPTED("Safe in the cloud") }

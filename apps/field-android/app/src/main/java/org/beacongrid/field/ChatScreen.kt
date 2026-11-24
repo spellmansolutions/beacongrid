@@ -140,6 +140,7 @@ private fun MessageRow(vm: FieldViewModel, s: UiState, m: MessageView, onReply: 
   val mine = m.authorDeviceId == s.deviceId
   val sender = when {
     mine -> "This phone"
+    m.authorDeviceId in s.view.deviceNames -> s.label(m.authorDeviceId)
     m.authorLabel.isNotBlank() -> "${m.authorLabel} (${m.authorDeviceId})"
     else -> m.authorDeviceId
   }
@@ -152,7 +153,7 @@ private fun MessageRow(vm: FieldViewModel, s: UiState, m: MessageView, onReply: 
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      MonoText("${hm(m.at)} · $sender → ${m.to ?: "everyone"}", color = l.ink)
+      MonoText("${hm(m.at)} · $sender → ${m.to?.let { s.label(it) } ?: "everyone"}", color = l.ink)
       if (m.privacyClass == "person_related") LedgerBadge("Person · off cloud", l.ink)
     }
     reply?.let { Text("↳ ${it.text.take(80)}", style = MaterialTheme.typography.bodySmall, color = l.muted) }
@@ -251,7 +252,7 @@ private fun Composer(vm: FieldViewModel, s: UiState, replyTo: MessageView?, clea
     val quoted = replyId?.let { s.view.messages[it] } ?: replyTo
     if (replyId != null && quoted != null) {
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Replying to ${quoted.authorDeviceId}: ${quoted.text.take(80)}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = l.muted)
+        Text("Replying to ${s.label(quoted.authorDeviceId)}: ${quoted.text.take(80)}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = l.muted)
         Text(
           "Cancel reply",
           Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { replyId = null; clearReply() }.padding(horizontal = 8.dp, vertical = 14.dp),
@@ -262,7 +263,7 @@ private fun Composer(vm: FieldViewModel, s: UiState, replyTo: MessageView?, clea
     MonoText("To")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       LedgerFilterChip(to == null, { to = null }, "Everyone on the incident")
-      devices.forEach { d -> LedgerFilterChip(to == d, { to = d }, d) }
+      devices.forEach { d -> LedgerFilterChip(to == d, { to = d }, s.label(d)) }
     }
     OutlinedTextField(
       text, { text = it.take(500) }, Modifier.fillMaxWidth().heightIn(min = 96.dp),
