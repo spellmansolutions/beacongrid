@@ -203,8 +203,40 @@ public struct IncidentView: Sendable, Equatable {
   public var tasks: [String: FieldTask] = [:]
   public var messages: [String: FieldMessage] = [:]
   public var broadcasts: [String: FieldBroadcast] = [:]
+  /// Human-readable names devices gave themselves (device.named); the latest wins.
+  public var deviceNames: [String: DeviceName] = [:]
   public var cloudAccepted: Set<String> = []
   public init() {}
+}
+
+public struct DeviceName: Sendable, Equatable {
+  public var name: String
+  public var at: String
+}
+
+/// A device's display name with its id, or the id alone: "Sam · team B (android-38c6)".
+public func deviceLabel(_ view: IncidentView, _ deviceId: String) -> String {
+  guard let n = view.deviceNames[deviceId]?.name, !n.isEmpty else { return deviceId }
+  return "\(n) (\(deviceId))"
+}
+
+/// Names are short, single-line and trimmed: control characters become spaces, runs of
+/// whitespace collapse, and the result is capped at 40 characters.
+public func cleanDeviceName(_ v: String?) -> String {
+  guard let v else { return "" }
+  var out = ""
+  var pendingSpace = false
+  for scalar in v.unicodeScalars {
+    let isControl = scalar.value < 0x20 || scalar.value == 0x7f
+    if isControl || CharacterSet.whitespacesAndNewlines.contains(scalar) {
+      pendingSpace = true
+      continue
+    }
+    if pendingSpace && !out.isEmpty { out.unicodeScalars.append(" ") }
+    pendingSpace = false
+    out.unicodeScalars.append(scalar)
+  }
+  return String(out.prefix(40))
 }
 
 public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
@@ -253,6 +285,11 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
         priority: p["priority"]?.string == "urgent" ? "urgent" : "info",
         expiresAt: expires.isEmpty ? (parseTimestamp(e.occurredAt).map { isoTimestamp($0.addingTimeInterval(2 * 3600)) } ?? "") : expires,
         at: e.occurredAt)
+    case "device.named":
+      // A device names only itself: the name is keyed by the event's author. Sorted by time, so
+      // the latest name wins; an empty name clears it.
+      let name = cleanDeviceName(p["name"]?.string)
+      if name.isEmpty { v.deviceNames[e.authorDeviceId] = nil } else { v.deviceNames[e.authorDeviceId] = DeviceName(name: name, at: e.occurredAt) }
     default: break
     }
   }

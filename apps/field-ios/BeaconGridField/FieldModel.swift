@@ -43,6 +43,9 @@ final class FieldModel {
   /// "Read up to" for this incident's chat (UserDefaults, per incident). Empty: nothing read yet.
   private(set) var chatReadAt = ""
 
+  /// The name this phone gives itself (device.named), saved across launches and demo runs.
+  private(set) var deviceName: String
+
   var radioSimURL: String {
     didSet { UserDefaults.standard.set(radioSimURL, forKey: "radioSimURL") }
   }
@@ -76,6 +79,14 @@ final class FieldModel {
     incidentId = defaults.string(forKey: "incidentId") ?? Self.defaultIncidentId
     radioSimURL =
       ProcessInfo.processInfo.environment["BEACONGRID_RADIOSIM_URL"] ?? defaults.string(forKey: "radioSimURL") ?? "ws://127.0.0.1:8787"
+    deviceName = defaults.string(forKey: "deviceName") ?? ""
+    #if DEBUG
+      // Test hook for scripted Simulator runs: name this phone at launch (published once the node is up).
+      if let name = ProcessInfo.processInfo.environment["BEACONGRID_DEVICENAME"] {
+        deviceName = cleanDeviceName(name)
+        defaults.set(deviceName, forKey: "deviceName")
+      }
+    #endif
   }
 
   /// One journal per incident: a new demo run starts empty, earlier runs stay on the phone.
@@ -103,6 +114,7 @@ final class FieldModel {
     }
     connectRadio()
     say("Journal opened: \(view.observations.count) reports on this phone")
+    await publishSavedName()
     say(modelAvailability.text)
     FieldAI.prewarm()
     #if DEBUG
@@ -219,7 +231,7 @@ final class FieldModel {
       if let from {
         say("Received \(env.eventType) from \(from)")
         if env.eventType == "ai.suggestion", env.payload["inferredForDeviceId"]?.string == deviceId {
-          say("A peer (\(env.authorDeviceId)) tagged your photo: \(env.payload["route"]?.string ?? "")")
+          say("A peer (\(label(env.authorDeviceId))) tagged your photo: \(env.payload["route"]?.string ?? "")")
         }
         if env.eventType == "task.created" { say("New task approved by \(env.payload["approvedBy"]?.string ?? "?")") }
         if env.eventType == "broadcast.issued" {
@@ -414,6 +426,8 @@ final class FieldModel {
     await refresh()
     connectRadio()
     say("Joined demo run \(run)")
+    // A new run's journal starts empty: tell the team this phone's name again.
+    await publishSavedName()
   }
 
   func reset() async {
@@ -421,6 +435,40 @@ final class FieldModel {
     try? FileStore.wipe(directory: journalDirectory)
     aiState = [:]
     await start()
+  }
+
+  // MARK: device name
+
+  /// "Sam · team B (android-38c6)" if that device has named itself, else the id alone.
+  func label(_ id: String) -> String { deviceLabel(view, id) }
+
+  /// The name this incident's journal holds for this phone (empty if none).
+  var publishedName: String { view.deviceNames[deviceId]?.name ?? "" }
+
+  /// For the header: "name · id" once named, else the id.
+  var headerId: String {
+    let n = publishedName.isEmpty ? deviceName : publishedName
+    return n.isEmpty ? deviceId : "\(n) · \(deviceId)"
+  }
+
+  /// Save the name on this phone and journal device.named when it differs from the journal's.
+  func saveDeviceName(_ raw: String) async {
+    deviceName = cleanDeviceName(raw)
+    UserDefaults.standard.set(deviceName, forKey: "deviceName")
+    await publishSavedName()
+  }
+
+  private func publishSavedName() async {
+    guard node != nil, store != nil else { return }
+    await refresh()
+    guard deviceName != publishedName else { return }
+    do {
+      try await node.append("device.named", ["name": .string(deviceName)])
+      say(deviceName.isEmpty ? "Name cleared" : "Name shown to the team: \(deviceName)")
+      await refresh()
+    } catch {
+      say("Could not save the name: \(error.localizedDescription)")
+    }
   }
 
   // MARK: chat
@@ -463,8 +511,9 @@ final class FieldModel {
         "evidenceHashes": .array(evidence),
       ]
       if let replyTo { payload["replyTo"] = .string(replyTo) }
+      if !deviceName.isEmpty { payload["authorLabel"] = .string(String(deviceName.prefix(40))) }
       try await node.append("message.posted", payload)
-      say("Message to \(to ?? "everyone") saved; it travels the mesh like a report")
+      say("Message to \(to.map(label) ?? "everyone") saved; it travels the mesh like a report")
       await refresh()
     } catch {
       say("Could not send the message: \(error.localizedDescription)")

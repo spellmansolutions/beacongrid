@@ -94,3 +94,24 @@ private func msg(_ id: String, _ min: Double, _ text: String, author: String = "
   #expect(chatTimeline(view).map(\.messageId) == ["a", "b", "c"])
   #expect(chatTimeline(view, limit: 2).map(\.messageId) == ["b", "c"])
 }
+
+/// Port of the device-names test in packages/mesh-core/test/core.test.ts.
+@Test func aDeviceNamesOnlyItselfTheLatestNameWinsAndAnEmptyNameClearsIt() throws {
+  func mk(_ author: String, _ name: String, _ minute: Int) throws -> EventEnvelope {
+    try createEnvelope(
+      incidentId: "demo-quake-001", authorDeviceId: author, eventType: "device.named", payload: ["name": .string(name)],
+      now: parseTimestamp(String(format: "2026-11-24T10:%02d:00.000Z", minute))!)
+  }
+  let events = [
+    try mk("android-1", "  Sam ·\nteam B  ", 1), try mk("android-1", "Sam, team B", 2), try mk("ios-1", "Ana", 1), try mk("ios-1", "", 3),
+    try mk("web-1", String(repeating: "x", count: 60), 1),
+  ]
+  let view = projectIncident(events.reversed())
+  #expect(view.deviceNames["android-1"]!.name == "Sam, team B")
+  #expect(view.deviceNames["ios-1"] == nil)
+  #expect(view.deviceNames["web-1"]!.name.count == 40)
+  #expect(deviceLabel(view, "android-1") == "Sam, team B (android-1)")
+  #expect(deviceLabel(view, "nobody") == "nobody")
+  #expect(cleanDeviceName("  Sam ·\nteam B  ") == "Sam · team B")
+  #expect(cleanDeviceName("a\u{7}b") == "a b")
+}

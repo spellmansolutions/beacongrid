@@ -90,7 +90,7 @@ struct ChatView: View {
 
   var body: some View {
     let messages = chatTimeline(model.view)
-    LedgerScreen(title: "Team chat", trailing: model.deviceId) {
+    LedgerScreen(title: "Team chat", trailing: model.headerId) {
       FieldStatusStrip()
     } content: {
       ForEach(model.activeBroadcastList) { b in BroadcastCard(b: b) }
@@ -120,10 +120,14 @@ struct MessageRow: View {
 
   var body: some View {
     let mine = m.authorDeviceId == model.deviceId
-    let sender = mine ? "THIS PHONE" : m.authorLabel.isEmpty ? m.authorDeviceId : "\(m.authorLabel) (\(m.authorDeviceId))"
+    let named = model.view.deviceNames[m.authorDeviceId] != nil
+    let sender =
+      mine
+      ? "THIS PHONE"
+      : named || m.authorLabel.isEmpty ? model.label(m.authorDeviceId) : "\(m.authorLabel) (\(m.authorDeviceId))"
     VStack(alignment: .leading, spacing: 6) {
       VStack(alignment: .leading, spacing: 4) {
-        Text("\(clockTime(m.at)) · \(sender) → \(m.to ?? "EVERYONE")")
+        Text("\(clockTime(m.at)) · \(sender) → \(m.to.map(model.label) ?? "EVERYONE")")
           .font(Ledger.mono).foregroundStyle(Ledger.muted)
         if m.privacyClass == "person_related" {
           LedgerBadge(text: "Person · off cloud", color: Ledger.ink, systemImage: "lock.fill")
@@ -145,7 +149,7 @@ struct MessageRow: View {
           .foregroundStyle(Ledger.accent)
           .frame(minWidth: Ledger.minTap, minHeight: 44)
           .contentShape(Rectangle())
-          .accessibilityLabel("Reply to \(mine ? "your message" : m.authorDeviceId)")
+          .accessibilityLabel("Reply to \(mine ? "your message" : model.label(m.authorDeviceId))")
       }
     }
     .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 2)
@@ -277,7 +281,7 @@ struct ChatComposer: View {
       } content: {
         if let r = replyTo {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("Replying to \(r.authorDeviceId == model.deviceId ? "your message" : r.authorDeviceId): \(String(r.text.prefix(80)))")
+            Text("Replying to \(r.authorDeviceId == model.deviceId ? "your message" : model.label(r.authorDeviceId)): \(String(r.text.prefix(80)))")
               .font(.footnote).foregroundStyle(Ledger.muted)
             Spacer(minLength: 8)
             Button("Cancel reply") { replyTo = nil }
@@ -290,7 +294,7 @@ struct ChatComposer: View {
         LedgerField(key: "To", combine: false) {
           Picker("To", selection: $to) {
             Text("Everyone on the incident").tag("")
-            ForEach(model.knownDevices, id: \.self) { Text($0).tag($0) }
+            ForEach(model.knownDevices, id: \.self) { Text(model.label($0)).tag($0) }
           }
           .labelsHidden()
           .tint(Ledger.ink)

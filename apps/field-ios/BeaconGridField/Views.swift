@@ -108,7 +108,7 @@ struct CaptureView: View {
   }
 
   var body: some View {
-    LedgerScreen(title: "New report", trailing: model.deviceId) {
+    LedgerScreen(title: "New report", trailing: model.headerId) {
       FieldStatusStrip()
     } content: {
       VStack(alignment: .leading, spacing: 8) {
@@ -386,7 +386,7 @@ struct ReportRow: View {
 struct JournalView: View {
   @Environment(FieldModel.self) private var model
   var body: some View {
-    LedgerScreen(title: "My reports", trailing: model.deviceId) {
+    LedgerScreen(title: "My reports", trailing: model.headerId) {
       if model.myReports.isEmpty {
         Text("No reports yet. Reports are saved here first, even with no signal.").foregroundStyle(Ledger.muted)
       } else {
@@ -442,7 +442,7 @@ struct ReportDetail: View {
               CardBody {
                 RouteBadge(route: s.route, model: s.model)
                 if s.inferredByDeviceId != model.deviceId {
-                  Text("Tagged by \(s.inferredByDeviceId) over the mesh").ledgerNote()
+                  Text("Tagged by \(model.label(s.inferredByDeviceId)) over the mesh").ledgerNote()
                 }
               }
               LedgerRule()
@@ -582,7 +582,7 @@ struct EditSection: View {
 struct TasksView: View {
   @Environment(FieldModel.self) private var model
   var body: some View {
-    LedgerScreen(title: "Tasks", trailing: model.deviceId) {
+    LedgerScreen(title: "Tasks", trailing: model.headerId) {
       if model.myTasks.isEmpty {
         Text("No tasks. Tasks arrive over the mesh only after a named commander approves them.").foregroundStyle(Ledger.muted)
       }
@@ -691,16 +691,37 @@ struct TaskBriefBox: View {
 struct StatusView: View {
   @Environment(FieldModel.self) private var model
   @State private var confirmReset = false
+  @State private var nameDraft = ""
+  @State private var nameLoaded = false
 
   var body: some View {
     @Bindable var model = model
-    LedgerScreen(title: "Status", trailing: model.deviceId) {
+    LedgerScreen(title: "Status", trailing: model.headerId) {
       FieldStatusStrip()
     } content: {
       LedgerCard {
         Text("THIS DEVICE")
       } content: {
         LedgerField("Device", value: model.deviceId)
+        LedgerRule()
+        CardBody(spacing: 6) {
+          LedgerLabel("Your name")
+          Text("Name shown to the team, e.g. Sam · team B").ledgerNote()
+          HStack(spacing: 8) {
+            TextField("Your name", text: $nameDraft)
+              .textInputAutocapitalization(.words)
+              .autocorrectionDisabled()
+              .submitLabel(.done)
+              .onSubmit { saveName() }
+              .onChange(of: nameDraft) { _, v in if v.count > 40 { nameDraft = String(v.prefix(40)) } }
+              .ledgerInput()
+              .accessibilityHint("Up to 40 characters")
+            Button("Save") { saveName() }
+              .buttonStyle(.ledgerSecondary)
+              .fixedSize()
+              .disabled(cleanDeviceName(nameDraft) == model.publishedName && cleanDeviceName(nameDraft) == model.deviceName)
+          }
+        }
         LedgerRule()
         LedgerField("Incident", value: model.incidentId)
         LedgerRule()
@@ -717,7 +738,7 @@ struct StatusView: View {
           LedgerField("Radio", value: model.radio == .open ? "on" : model.radio == .connecting ? "connecting" : "off")
           ForEach(model.peers, id: \.deviceId) { p in
             LedgerRule()
-            LedgerField(key: p.deviceId) {
+            LedgerField(key: model.label(p.deviceId)) {
               Text(p.caps == .imageText ? "image model" : p.caps == .text ? "text model" : "no model")
             }
           }
@@ -752,8 +773,21 @@ struct StatusView: View {
       Button("Reset demo journal", role: .destructive) { confirmReset = true }
         .buttonStyle(.ledgerDanger)
     }
+    .onAppear {
+      guard !nameLoaded else { return }
+      nameLoaded = true
+      nameDraft = model.deviceName
+    }
     .confirmationDialog("Delete every report on this phone?", isPresented: $confirmReset, titleVisibility: .visible) {
       Button("Delete and restart", role: .destructive) { Task { await model.reset() } }
+    }
+  }
+
+  private func saveName() {
+    let raw = nameDraft
+    Task {
+      await model.saveDeviceName(raw)
+      nameDraft = model.deviceName
     }
   }
 }
