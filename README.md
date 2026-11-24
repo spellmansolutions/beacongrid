@@ -148,6 +148,14 @@ holds. It runs on-device first, so it works with the uplink down; with no local 
 the cloud. Every point must cite real reports, person-related reports are only counted, and the
 briefing is shown on the station only, never journaled or sent.
 
+**After-action record** (bottom of the Briefing tab) exports the run for the debrief: every event
+this station holds, still sealed and signed, plus a GeoJSON layer of the reports with who decided
+each one (a person, or which AI route) and its signature status. `Map layer only` saves just the
+GeoJSON for a GIS tool. Person-related reports and every event about them are left out and only
+counted. Anyone can re-check a record offline, trusting nobody: `node tools/verify-export.ts
+<run>-after-action.json` re-verifies every hash and signature, checks each map feature against its
+event, and lists any device id seen under more than one key. It exits 1 if anything was altered.
+
 **Leads** come from one cloud-only AI Logic call over every general report (person-related reports
 are never sent; positions go as metres from the incident centre, not coordinates). A lead must cite
 at least two real reports; invented citations are dropped. A named commander accepts or dismisses
