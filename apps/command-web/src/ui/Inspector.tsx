@@ -248,11 +248,13 @@ export function Inspector({
         <dd>
           {obs.cloudAccepted
             ? "cloud accepted"
-            : obs.authorDeviceId !== snap.deviceId
-              ? "received over the mesh; not yet in the cloud"
-              : acks.length
-                ? `held by ${acks.length} peer${acks.length > 1 ? "s" : ""}`
-                : "this device only"}
+            : obs.privacyClass === "person_related"
+              ? "on the mesh only: person-related reports never go to the cloud"
+              : obs.authorDeviceId !== snap.deviceId
+                ? "received over the mesh; not yet in the cloud"
+                : acks.length
+                  ? `held by ${acks.length} peer${acks.length > 1 ? "s" : ""}`
+                  : "this device only"}
         </dd>
         {hash &&
           snap.blobs.has(hash) &&
@@ -372,7 +374,7 @@ export function Inspector({
           <button onClick={() => setEditing(true)}>
             {s ? "Edit, then confirm" : "Confirm manually"}
           </button>
-          {obs.kind === "photo" && !s && (
+          {!s && (obs.kind === "photo" || obs.humanStatement.trim()) && (
             <button onClick={() => void node.retag(obs)}>Retry AI</button>
           )}
         </div>

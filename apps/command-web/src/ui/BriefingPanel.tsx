@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { buildAfterAction } from "../state/afterAction.ts";
 import type { CommandNode, Snapshot } from "../state/commandNode.ts";
-import { RouteBadge } from "./format.tsx";
+import { RouteBadge, time } from "./format.tsx";
 import { ObsLink } from "./LeadsPanel.tsx";
 
 /** Offline incident briefing for the team lead: a summary of this station's journal, every point cited. */
@@ -42,6 +43,7 @@ export function BriefingPanel({
               : "Needs an on-device model or the uplink"}
         </small>
       </div>
+      <Handover node={node} disabled={st.kind === "working" || !canRun} />
       {st.kind === "error" && <p className="flag">{st.message}</p>}
       {!b && st.kind !== "error" && (
         <p className="muted">
@@ -53,7 +55,11 @@ export function BriefingPanel({
       {b && (
         <article className="suggestion" aria-label="Incident briefing">
           <header>
-            <strong>Briefing</strong>
+            <strong>
+              {b.since
+                ? `Handover: changes since ${time(b.since)}`
+                : "Briefing"}
+            </strong>
             <RouteBadge route={b.route} model={b.model} />
             <small>
               {b.reportCount} reports · {(b.latencyMs / 1000).toFixed(1)} s
@@ -168,5 +174,48 @@ function AfterActionExport({ snap }: { snap: Snapshot }) {
         </button>
       </div>
     </section>
+  );
+}
+
+/** Shift handover: the same briefing, limited to what is new or updated since a chosen time. */
+function Handover({
+  node,
+  disabled,
+}: {
+  node: CommandNode;
+  disabled: boolean;
+}) {
+  const hhmm = (d: Date) =>
+    `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const [from, setFrom] = useState(() =>
+    hhmm(new Date(Date.now() - 60 * 60_000)),
+  );
+  const since = () => {
+    const [h, m] = from.split(":").map(Number);
+    const d = new Date();
+    d.setHours(h, m, 0, 0);
+    if (d.getTime() > Date.now()) d.setDate(d.getDate() - 1);
+    return d.toISOString();
+  };
+  return (
+    <div className="actions" style={{ marginTop: 0, marginBottom: "0.75rem" }}>
+      <label
+        style={{ display: "inline-flex", gap: "0.4rem", alignItems: "center" }}
+      >
+        Shift handover: changes since
+        <input
+          type="time"
+          value={from}
+          onChange={(e) => setFrom(e.target.value)}
+          required
+        />
+      </label>
+      <button
+        onClick={() => void node.makeBriefing(since())}
+        disabled={disabled || !from}
+      >
+        Write handover
+      </button>
+    </div>
   );
 }

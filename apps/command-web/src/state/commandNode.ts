@@ -18,6 +18,11 @@ import {
   findContradictions,
   type Contradiction,
 } from "../ai/contradictions.ts";
+import {
+  nearbyReports,
+  type NearbyReport,
+  type PreSendResult,
+} from "../ai/fieldChecks.ts";
 import { connectRadioSim } from "@beacongrid/mesh-core/radiosim";
 import {
   brief,
@@ -26,6 +31,7 @@ import {
   type BriefingResult,
   onDeviceModelState,
   prepareOnDeviceModel,
+  preSendCheck,
   tagPhoto,
   type ModelState,
   type Purpose,
@@ -66,6 +72,19 @@ export interface LogEntry {
   at: Date;
   kind: "mesh" | "ai" | "warn" | "info";
   text: string;
+}
+
+export interface ReportDraft {
+  bytes: Uint8Array;
+  mime: string;
+  location: {
+    latE7: number;
+    lonE7: number;
+    accuracyM: number;
+    simulated: boolean;
+  };
+  note: string;
+  nearby: NearbyReport[];
 }
 
 export interface Snapshot {
@@ -523,24 +542,76 @@ export class CommandNode {
   // ---- authoring ---------------------------------------------------------------
 
   /** A report entered at the staging post itself (also how judges try the app without phones). */
-  async addPhotoReport(file: File, humanStatement: string): Promise<void> {
+  /** Prepare a report entered at this station; nothing is sealed until saveDraft. */
+  async draftReport(file: File, humanStatement: string): Promise<ReportDraft> {
     const { bytes, mime } = await downscale(file);
-    const meta: BlobMeta = await this.node.addBlob(mime, bytes);
     const jitter = () => (Math.random() - 0.5) * 0.01;
+    const location = {
+      latE7: Math.round((INCIDENT_CENTRE.lat + jitter()) * 1e7),
+      lonE7: Math.round((INCIDENT_CENTRE.lon + jitter()) * 1e7),
+      accuracyM: 25,
+      simulated: true,
+    };
+    const note = humanStatement.trim().slice(0, 280);
+    return {
+      bytes,
+      mime,
+      location,
+      note,
+      nearby: nearbyReports(
+        [...this.snap.view.observations.values()],
+        location,
+        new Date(),
+      ),
+    };
+  }
+
+  /** The on-device pre-send check: personal details, photo usability, repeats of nearby reports. */
+  async checkDraft(
+    draft: ReportDraft,
+  ): Promise<PreSendResult & { latencyMs: number }> {
+    const r = await preSendCheck(
+      {
+        note: draft.note,
+        image: draft.bytes,
+        mime: draft.mime,
+        nearby: draft.nearby,
+      },
+      { modelState: this.snap.modelState },
+    );
+    const found = [
+      r.personal && `personal details (${r.personal.kinds.join(", ")})`,
+      r.photoProblem !== "none" &&
+        `photo: ${r.photoProblem.replace(/_/g, " ")}`,
+      r.sameAs && `same as a report ${r.sameAs.metres} m away`,
+    ].filter(Boolean);
+    this.log(
+      "ai",
+      `Pre-send check (${r.checkedBy === "model" ? `ON_DEVICE in ${r.latencyMs} ms` : "rules only, no on-device model"}): ${found.length ? found.join("; ") : "nothing found"}`,
+    );
+    return r;
+  }
+
+  /** Seal a checked draft. `withPhoto: false` files the note alone, sparing the mesh a repeat photo. */
+  async saveDraft(
+    draft: ReportDraft,
+    opts: { note: string; withPhoto: boolean },
+  ): Promise<void> {
+    const meta: BlobMeta | null = opts.withPhoto
+      ? await this.node.addBlob(draft.mime, draft.bytes)
+      : null;
     await this.node.append("observation.created", {
       observationId: `obs-${ulid(Date.now()).slice(-10).toLowerCase()}`,
-      kind: "photo",
-      humanStatement: humanStatement.trim().slice(0, 280),
+      kind: meta ? "photo" : "note",
+      humanStatement: opts.note.trim().slice(0, 280),
       privacyClass: "general",
-      location: {
-        latE7: Math.round((INCIDENT_CENTRE.lat + jitter()) * 1e7),
-        lonE7: Math.round((INCIDENT_CENTRE.lon + jitter()) * 1e7),
-        accuracyM: 25,
-        simulated: true,
-      },
-      evidenceHashes: [meta.hash],
+      location: draft.location,
+      evidenceHashes: meta ? [meta.hash] : [],
     });
-    this.log("info", "Photo report added at the staging post");
+    this.log(
+      "info",
+      `${meta ? "Photo report" : "Note (photo left out)"} added at the staging post`,
+    );
   }
 
   async confirm(
@@ -617,7 +688,8 @@ export class CommandNode {
   }
 
   /** Offline briefing of this station's journal: on-device when possible. Not journaled. */
-  async makeBriefing(): Promise<void> {
+  /** With `since` (ISO time): a shift handover covering only what changed since then. */
+  async makeBriefing(since?: string): Promise<void> {
     if (this.snap.briefingStatus.kind === "working") return;
     this.set({ briefingStatus: { kind: "working" } });
     try {
@@ -629,6 +701,7 @@ export class CommandNode {
           uplink: this.snap.uplink,
           modelState: this.snap.modelState,
         },
+        since,
       );
       this.set({ briefing: r, briefingStatus: { kind: "idle" } });
       this.log(
@@ -705,7 +778,9 @@ export class CommandNode {
 
   private async tagUntagged(): Promise<void> {
     for (const obs of this.snap.view.observations.values()) {
-      if (obs.kind !== "photo" || obs.confirmed) continue;
+      // Photos, and typed notes from devices that could not structure them.
+      if (obs.confirmed || (obs.kind === "note" && !obs.humanStatement.trim()))
+        continue;
       if (obs.suggestions.some((s) => s.purpose === "capture_tags")) continue;
       // A failed request is retried by a person (Retry), not in a loop.
       if (this.snap.aiStatus.get(obs.observationId)?.kind === "error") continue;
@@ -722,7 +797,7 @@ export class CommandNode {
     if (this.inFlight.has(key)) return;
     const hash = obs.evidenceHashes[0];
     const blob = hash ? await this.store.getBlob(hash) : undefined;
-    if (!blob) {
+    if (hash && !blob) {
       this.setAi(obs.observationId, {
         kind: "waiting",
         reason: "record arrived; photo still crossing the mesh",
@@ -735,8 +810,8 @@ export class CommandNode {
     try {
       const r = await tagPhoto(
         {
-          image: blob.data,
-          mime: blob.meta.mime,
+          image: blob?.data,
+          mime: blob?.meta.mime,
           humanStatement: obs.humanStatement,
           privacyClass: obs.privacyClass,
           purpose,
@@ -762,7 +837,7 @@ export class CommandNode {
       const where =
         obs.authorDeviceId === this.snap.deviceId
           ? "own report"
-          : `photo from ${obs.authorDeviceId}`;
+          : `${blob ? "photo" : "note"} from ${obs.authorDeviceId}`;
       this.log(
         "ai",
         `${purpose === "second_opinion" ? "Second opinion" : "Tagged"} ${where}: ${r.route} in ${r.latencyMs} ms`,

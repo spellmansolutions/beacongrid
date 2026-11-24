@@ -1,5 +1,11 @@
-import { bytesToBase64, base64ToBytes, type EventEnvelope, type MeshNode } from '@beacongrid/mesh-core';
-import { getAuth, onAuthStateChanged, type User } from 'firebase/auth';
+import { heldFromCloud } from "./privacy.ts";
+import {
+  bytesToBase64,
+  base64ToBytes,
+  type EventEnvelope,
+  type MeshNode,
+} from "@beacongrid/mesh-core";
+import { getAuth, onAuthStateChanged, type User } from "firebase/auth";
 import {
   collection,
   disableNetwork,
@@ -13,9 +19,9 @@ import {
   writeBatch,
   type Firestore,
   type Unsubscribe,
-} from 'firebase/firestore';
-import { firebaseApp } from '../firebase.ts';
-import type { IdbStore } from '../journal/idbStore.ts';
+} from "firebase/firestore";
+import { firebaseApp } from "../firebase.ts";
+import type { IdbStore } from "../journal/idbStore.ts";
 
 /**
  * Command web as a cloud gateway. The local journal stays the source of truth; Firestore is
@@ -23,6 +29,7 @@ import type { IdbStore } from '../journal/idbStore.ts';
  *   - creates the demo run in the cloud and joins it as its commander (or, for an incident an
  *     administrator created, joins with the commander code),
  *   - uploads every journal event and photo the cloud does not have yet, whoever authored it,
+ *     except person-related reports and everything about them (see privacy.ts),
  *   - imports events other gateways uploaded (re-verified like any mesh event),
  *   - fetches photos it is missing on demand,
  *   - records sync.cloud_accepted for what it uploaded, so the field learns over the mesh
@@ -31,12 +38,12 @@ import type { IdbStore } from '../journal/idbStore.ts';
  */
 
 export type CloudState =
-  | { kind: 'off'; reason: string }
-  | { kind: 'connecting' }
-  | { kind: 'synced'; events: number }
-  | { kind: 'syncing'; pending: number }
-  | { kind: 'offline' }
-  | { kind: 'error'; message: string };
+  | { kind: "off"; reason: string }
+  | { kind: "connecting" }
+  | { kind: "synced"; events: number }
+  | { kind: "syncing"; pending: number }
+  | { kind: "offline" }
+  | { kind: "error"; message: string };
 
 export interface GatewayDeps {
   incidentId: string;
@@ -45,11 +52,22 @@ export interface GatewayDeps {
   node: () => MeshNode;
   store: () => IdbStore;
   onState: (s: CloudState) => void;
-  log: (kind: 'mesh' | 'warn' | 'info', text: string) => void;
+  log: (kind: "mesh" | "warn" | "info", text: string) => void;
 }
 
-const hexOf = (hash: string) => hash.replace(/^sha256:/, '');
-const ENVELOPE_KEYS = ['schemaVersion', 'eventId', 'incidentId', 'eventType', 'authorDeviceId', 'occurredAt', 'recordedAt', 'payload', 'contentHash', 'signature'] as const;
+const hexOf = (hash: string) => hash.replace(/^sha256:/, "");
+const ENVELOPE_KEYS = [
+  "schemaVersion",
+  "eventId",
+  "incidentId",
+  "eventType",
+  "authorDeviceId",
+  "occurredAt",
+  "recordedAt",
+  "payload",
+  "contentHash",
+  "signature",
+] as const;
 
 function toEnvelope(data: Record<string, unknown>): EventEnvelope {
   const e: Record<string, unknown> = {};
@@ -77,7 +95,7 @@ export class Gateway {
 
   start(): void {
     this.db = getFirestore(firebaseApp());
-    this.deps.onState({ kind: 'connecting' });
+    this.deps.onState({ kind: "connecting" });
     onAuthStateChanged(getAuth(firebaseApp()), (u) => {
       this.user = u;
       if (u) void this.join();
@@ -90,13 +108,16 @@ export class Gateway {
     this.online = up;
     if (up) {
       await enableNetwork(this.db);
-      this.deps.log('info', 'Cloud gateway online');
+      this.deps.log("info", "Cloud gateway online");
       if (!this.member && this.user) void this.join();
       this.kick();
     } else {
       await disableNetwork(this.db);
-      this.deps.onState({ kind: 'offline' });
-      this.deps.log('info', 'Cloud gateway offline: journal keeps working locally');
+      this.deps.onState({ kind: "offline" });
+      this.deps.log(
+        "info",
+        "Cloud gateway offline: journal keeps working locally",
+      );
     }
   }
 
@@ -124,21 +145,44 @@ export class Gateway {
         if (/^run-[a-z0-9]{8}$/.test(incidentId)) {
           // A demo run: create it and become its commander in one atomic write.
           const batch = writeBatch(db);
-          batch.set(doc(db, `incidents/${incidentId}`), { kind: 'demo-run', title: `Demo run ${incidentId}`, createdBy: uid, createdAt: serverTimestamp() });
-          batch.set(ref, { role: 'commander', deviceId, label, joinedAt: serverTimestamp() });
+          batch.set(doc(db, `incidents/${incidentId}`), {
+            kind: "demo-run",
+            title: `Demo run ${incidentId}`,
+            createdBy: uid,
+            createdAt: serverTimestamp(),
+          });
+          batch.set(ref, {
+            role: "commander",
+            deviceId,
+            label,
+            joinedAt: serverTimestamp(),
+          });
           await batch.commit();
-          this.deps.log('info', `Created demo run ${incidentId} in the cloud`);
+          this.deps.log("info", `Created demo run ${incidentId} in the cloud`);
         } else {
           const code = import.meta.env.VITE_INCIDENT_COMMANDER_CODE;
-          if (!code) throw new Error('no commander code configured for this incident');
-          await setDoc(ref, { role: 'commander', deviceId, label, joinCode: code, joinedAt: serverTimestamp() });
-          this.deps.log('info', 'Joined the incident in the cloud as commander');
+          if (!code)
+            throw new Error("no commander code configured for this incident");
+          await setDoc(ref, {
+            role: "commander",
+            deviceId,
+            label,
+            joinCode: code,
+            joinedAt: serverTimestamp(),
+          });
+          this.deps.log(
+            "info",
+            "Joined the incident in the cloud as commander",
+          );
         }
       }
       this.member = true;
       this.listen();
     } catch (err) {
-      this.deps.onState({ kind: 'error', message: `could not join incident: ${(err as Error).message}` });
+      this.deps.onState({
+        kind: "error",
+        message: `could not join incident: ${(err as Error).message}`,
+      });
     } finally {
       this.joining = false;
     }
@@ -152,18 +196,22 @@ export class Gateway {
       async (snap) => {
         const fresh: EventEnvelope[] = [];
         for (const change of snap.docChanges()) {
-          if (change.type !== 'added') continue;
+          if (change.type !== "added") continue;
           this.cloudIds.add(change.doc.id);
           fresh.push(toEnvelope(change.doc.data()));
         }
         this.firstSnapshot = true;
         if (fresh.length) {
           const added = await this.deps.node().importEvents(fresh);
-          if (added) this.deps.log('mesh', `Imported ${added} event${added === 1 ? '' : 's'} from the cloud`);
+          if (added)
+            this.deps.log(
+              "mesh",
+              `Imported ${added} event${added === 1 ? "" : "s"} from the cloud`,
+            );
         }
         this.kick();
       },
-      (err) => this.deps.onState({ kind: 'error', message: err.message }),
+      (err) => this.deps.onState({ kind: "error", message: err.message }),
     );
   }
 
@@ -177,8 +225,8 @@ export class Gateway {
         await this.fetchMissingBlobs();
       } while (this.again && this.online);
     } catch (err) {
-      this.deps.onState({ kind: 'error', message: (err as Error).message });
-      this.deps.log('warn', `Cloud sync failed: ${(err as Error).message}`);
+      this.deps.onState({ kind: "error", message: (err as Error).message });
+      this.deps.log("warn", `Cloud sync failed: ${(err as Error).message}`);
     } finally {
       this.running = false;
     }
@@ -188,15 +236,27 @@ export class Gateway {
     const { incidentId } = this.deps;
     const db = this.db!;
     const store = this.deps.store();
-    const events = (await store.allEvents()).filter((e) => !this.cloudIds.has(e.eventId));
+    const all = await store.allEvents();
+    const held = heldFromCloud(all);
+    const events = all.filter(
+      (e) => !this.cloudIds.has(e.eventId) && !held.eventIds.has(e.eventId),
+    );
     if (!events.length) {
-      this.deps.onState({ kind: 'synced', events: this.cloudIds.size });
+      this.deps.onState({ kind: "synced", events: this.cloudIds.size });
       return;
     }
-    this.deps.onState({ kind: 'syncing', pending: events.length });
+    this.deps.onState({ kind: "syncing", pending: events.length });
 
     // Photos before the records that cite them, so a cloud reader never sees a dangling hash.
-    const hashes = new Set(events.flatMap((e) => (Array.isArray(e.payload.evidenceHashes) ? (e.payload.evidenceHashes as string[]) : [])));
+    const hashes = new Set(
+      events
+        .flatMap((e) =>
+          Array.isArray(e.payload.evidenceHashes)
+            ? (e.payload.evidenceHashes as string[])
+            : [],
+        )
+        .filter((h) => !held.blobHashes.has(h)),
+    );
     for (const hash of hashes) {
       if (this.failedBlobs.has(hash)) continue;
       const blob = await store.getBlob(hash);
@@ -214,7 +274,10 @@ export class Gateway {
         });
       } catch (err) {
         this.failedBlobs.add(hash);
-        this.deps.log('warn', `Photo ${hash.slice(7, 15)} not uploaded: ${(err as Error).message}`);
+        this.deps.log(
+          "warn",
+          `Photo ${hash.slice(7, 15)} not uploaded: ${(err as Error).message}`,
+        );
       }
     }
 
@@ -227,17 +290,28 @@ export class Gateway {
           uploadedAt: serverTimestamp(),
         });
         this.cloudIds.add(e.eventId);
-        if (e.eventType !== 'sync.cloud_accepted') accepted.push(e.eventId);
+        if (e.eventType !== "sync.cloud_accepted") accepted.push(e.eventId);
       } catch (err) {
         // Already there (uploaded by another gateway a moment ago) or not ours to upload.
         this.cloudIds.add(e.eventId);
-        this.deps.log('warn', `Event ${e.eventType} ${e.eventId.slice(-6)} not uploaded: ${(err as Error).message}`);
+        this.deps.log(
+          "warn",
+          `Event ${e.eventType} ${e.eventId.slice(-6)} not uploaded: ${(err as Error).message}`,
+        );
       }
     }
     if (accepted.length) {
-      this.deps.log('mesh', `Uploaded ${accepted.length} event${accepted.length === 1 ? '' : 's'} to the cloud`);
+      this.deps.log(
+        "mesh",
+        `Uploaded ${accepted.length} event${accepted.length === 1 ? "" : "s"} to the cloud`,
+      );
       // Tell the mesh: these are safe in the cloud. This event is uploaded on the next pass.
-      await this.deps.node().append('sync.cloud_accepted', { eventIds: accepted, gatewayDeviceId: this.deps.deviceId });
+      await this.deps
+        .node()
+        .append("sync.cloud_accepted", {
+          eventIds: accepted,
+          gatewayDeviceId: this.deps.deviceId,
+        });
       this.again = true;
     }
   }
@@ -248,21 +322,34 @@ export class Gateway {
     const store = this.deps.store();
     const wanted = new Set<string>();
     for (const e of await store.allEvents()) {
-      if (e.eventType !== 'observation.created') continue;
-      for (const h of (e.payload.evidenceHashes as string[] | undefined) ?? []) wanted.add(h);
+      if (e.eventType !== "observation.created") continue;
+      for (const h of (e.payload.evidenceHashes as string[] | undefined) ?? [])
+        wanted.add(h);
     }
     for (const hash of wanted) {
       if (this.missingBlobs.has(hash) || (await store.getBlob(hash))) continue;
-      const snap = await getDoc(doc(db, `incidents/${this.deps.incidentId}/blobs/${hexOf(hash)}`));
+      const snap = await getDoc(
+        doc(db, `incidents/${this.deps.incidentId}/blobs/${hexOf(hash)}`),
+      );
       if (!snap.exists()) {
         this.missingBlobs.add(hash); // not in the cloud yet; try again on the next snapshot
         setTimeout(() => this.missingBlobs.delete(hash), 30_000);
         continue;
       }
       const d = snap.data();
-      const meta = await this.deps.node().addBlob(String(d.mime), base64ToBytes(String(d.dataB64)));
-      if (meta.hash !== hash) this.deps.log('warn', `Cloud photo ${hash.slice(7, 15)} failed its hash check`);
-      else this.deps.log('mesh', `Fetched photo ${hash.slice(7, 15)} from the cloud`);
+      const meta = await this.deps
+        .node()
+        .addBlob(String(d.mime), base64ToBytes(String(d.dataB64)));
+      if (meta.hash !== hash)
+        this.deps.log(
+          "warn",
+          `Cloud photo ${hash.slice(7, 15)} failed its hash check`,
+        );
+      else
+        this.deps.log(
+          "mesh",
+          `Fetched photo ${hash.slice(7, 15)} from the cloud`,
+        );
     }
   }
 }

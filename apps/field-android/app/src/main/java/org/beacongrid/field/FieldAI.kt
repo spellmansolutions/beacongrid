@@ -19,6 +19,7 @@ import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import org.beacongrid.mesh.AiOutput
+import org.beacongrid.mesh.FieldChecks
 import org.beacongrid.mesh.Taxonomy
 import org.beacongrid.mesh.normalizeOutput
 
@@ -72,17 +73,71 @@ object FieldAI {
     ),
   )
 
-  private fun model(mode: InferenceMode) =
+  /** The pre-send check's answer (FieldChecks.preSendPrompt). String length limits are enforced by FieldChecks. */
+  private val preSendSchema = Schema.obj(
+    mapOf(
+      "personalDetails" to Schema.boolean(),
+      "personalKinds" to Schema.array(Schema.enumeration(FieldChecks.PERSONAL_KINDS), maxItems = 4),
+      "redactedNote" to Schema.string(description = "At most 400 characters"),
+      "photoProblem" to Schema.enumeration(FieldChecks.PHOTO_PROBLEMS),
+      "sameAsReport" to Schema.integer(minimum = 0.0, maximum = FieldChecks.NEARBY_MAX.toDouble()),
+    ),
+  )
+
+  /** The task brief's answer (FieldChecks.taskBriefPrompt). */
+  private val taskBriefSchema = Schema.obj(
+    mapOf(
+      "points" to Schema.array(
+        Schema.obj(
+          mapOf(
+            "text" to Schema.string(description = "At most 140 characters"),
+            "report" to Schema.integer(minimum = 1.0, maximum = FieldChecks.TASK_BRIEF_MAX_REPORTS.toDouble()),
+          ),
+        ),
+        maxItems = 3,
+      ),
+      "caution" to Schema.string(description = "At most 140 characters"),
+    ),
+  )
+
+  private fun model(mode: InferenceMode, responseSchema: Schema = schema) =
     FirebaseAI.getInstance(app = FirebaseApp.getInstance(), backend = GenerativeBackend.googleAI(), useLimitedUseAppCheckTokens = true).generativeModel(
       modelName = CLOUD_MODEL,
       generationConfig = generationConfig {
         responseMimeType = "application/json"
-        responseSchema = schema
+        this.responseSchema = responseSchema
         temperature = 0.2f
       },
       // Keep on-device output short: the SDK documents ~256 output tokens as the comfortable limit.
       onDeviceConfig = OnDeviceConfig(mode = mode, maxOutputTokens = 256, temperature = 0.2f),
     )
+
+  /**
+   * The pre-send check: one call, on this phone only. Checking a note for personal details by
+   * sending it to the cloud would defeat the point, so there is no cloud fallback; the caller
+   * runs the rules alone when there is no local model.
+   */
+  suspend fun preSend(photo: Bitmap?, note: String, nearby: List<FieldChecks.NearbyReport>): FieldChecks.PreSendResult {
+    val request = content {
+      if (photo != null) image(photo)
+      text(FieldChecks.preSendPrompt(note, photo != null, nearby))
+    }
+    val response = model(InferenceMode.ONLY_ON_DEVICE, preSendSchema).generateContent(request)
+    return FieldChecks.validatePreSend(response.text ?: "", note, photo != null, nearby)
+  }
+
+  data class Brief(val brief: FieldChecks.TaskBrief?, val onDevice: Boolean)
+
+  /** Task briefing: on this phone when it has a model, else the cloud when the uplink is up. */
+  suspend fun taskBrief(task: String, input: FieldChecks.TaskBriefInput, uplink: Boolean, local: Boolean): Brief {
+    val mode = when {
+      local -> InferenceMode.ONLY_ON_DEVICE
+      uplink && FieldApp.firebaseReady -> InferenceMode.ONLY_IN_CLOUD
+      else -> throw NoRoute("Needs an on-device model or the uplink.")
+    }
+    val response = model(mode, taskBriefSchema).generateContent(FieldChecks.taskBriefPrompt(task, input.reports, input.personRelatedNearby))
+    return Brief(FieldChecks.validateTaskBrief(response.text ?: "", input.reports.size), response.inferenceSource == InferenceSource.ON_DEVICE)
+  }
 
   private fun prompt(note: String) = """
     You tag photos and notes for a volunteer disaster damage-assessment team.

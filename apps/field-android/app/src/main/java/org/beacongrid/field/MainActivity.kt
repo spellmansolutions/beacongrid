@@ -64,6 +64,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -101,7 +104,8 @@ class MainActivity : ComponentActivity() {
     val lat = x.getStringExtra("autoreport_lat")?.toDoubleOrNull()
     val lon = x.getStringExtra("autoreport_lon")?.toDoubleOrNull()
     val at = if (lat != null && lon != null) lat to lon else null
-    window.decorView.postDelayed({ vm.saveReport(note, x.getBooleanExtra("autoreport_person", false), photo, at) }, 2500)
+    // The pre-send check runs as usual; with nobody to tap, a redaction is applied if one is offered.
+    window.decorView.postDelayed({ vm.saveReport(note, x.getBooleanExtra("autoreport_person", false), photo, at, scripted = true) }, 2500)
   }
 }
 
@@ -183,6 +187,21 @@ private fun CaptureTab(vm: FieldViewModel, s: UiState) {
   val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
     photo = uri?.let { context.contentResolver.openInputStream(it)?.use { st -> st.readBytes() } }
   }
+  // Edit / Retake / Cancel from the pre-send review: put the report back in the form.
+  LaunchedEffect(s.formRestore) {
+    s.formRestore?.let { d -> note = d.note; person = d.personRelated; photo = d.jpeg; vm.formRestored() }
+  }
+  val pre = s.preSend
+  if (pre != null) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      when (pre) {
+        is PreSendState.Checking -> CheckingCard(pre, onSkip = { vm.skipCheck() })
+        is PreSendState.Review -> ReviewCard(pre, onAction = { vm.resolveReview(it) })
+      }
+      SafetyNote()
+    }
+    return
+  }
   Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
     OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp), label = { Text("What do you see?") })
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -197,12 +216,107 @@ private fun CaptureTab(vm: FieldViewModel, s: UiState) {
       else "Saved to this phone first. With no model and no uplink, the photo is tagged by the first device on the mesh that has one.",
       style = MaterialTheme.typography.bodySmall,
     )
+    Text(
+      if (s.model == FieldAI.ModelState.AVAILABLE) "Before saving, Gemini Nano checks the report on this phone for personal details, photo problems and repeats. Nothing leaves the phone for this check."
+      else "Before saving, the report is checked on this phone for phone numbers, emails and names (rules only: no on-device model).",
+      style = MaterialTheme.typography.bodySmall,
+    )
     Button(
       onClick = { vm.saveReport(note, person, photo); note = ""; person = false; photo = null },
       enabled = note.isNotBlank() || photo != null,
     ) { Text("Save report") }
     s.myReports.firstOrNull()?.let { ReportCard(vm, s, it) }
     SafetyNote()
+  }
+}
+
+@Composable
+private fun CheckingCard(c: PreSendState.Checking, onSkip: () -> Unit) {
+  Card(Modifier.fillMaxWidth()) {
+    Column(Modifier.padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text("Checking on this phone…", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+      Text(
+        if (c.onDevice) "Gemini Nano is looking for personal details, photo problems and repeats of nearby reports. Nothing is sent for this check."
+        else "Looking for phone numbers, emails and names (rules only: no on-device model).",
+        style = MaterialTheme.typography.bodyMedium,
+      )
+      OutlinedButton(onClick = onSkip) { Text("Skip check and save") }
+    }
+  }
+}
+
+private fun kindLabel(k: String) = when (k) { "home_address" -> "home address"; "health" -> "health details"; else -> k }
+
+private fun photoLabel(p: String) = when (p) {
+  "too_dark" -> "The photo looks too dark to use."
+  "blurry" -> "The photo looks blurry."
+  "person_identifiable" -> "A face may be recognisable in the photo."
+  else -> p.replace('_', ' ')
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ReviewCard(r: PreSendState.Review, onAction: (String) -> Unit) {
+  val res = r.result
+  val hasPhoto = r.draft.jpeg != null
+  Card(Modifier.fillMaxWidth()) {
+    Column(Modifier.padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Text("Before you send", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+      Text(
+        if (res.checkedBy == "model") "Checked on this phone (Gemini Nano)" else "Checked by rules only (no on-device model)",
+        style = MaterialTheme.typography.labelLarge,
+      )
+      Text("AI suggests; you decide. Nothing is saved until you choose.", style = MaterialTheme.typography.bodySmall)
+      res.personal?.let { p ->
+        Text("Personal details: ${p.kinds.joinToString { kindLabel(it) }}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+        Text("Redacted note:", style = MaterialTheme.typography.labelLarge)
+        Text(p.redacted, style = MaterialTheme.typography.bodyMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(onClick = { onAction("redacted") }) { Text("Send redacted") }
+          OutlinedButton(onClick = { onAction("person") }) { Text("Mark as about a person") }
+          TextButton(onClick = { onAction("edit") }) { Text("Edit") }
+        }
+      }
+      if (res.photoProblem != "none") {
+        Text("Photo: ${photoLabel(res.photoProblem)}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(onClick = { onAction("retake") }) { Text("Retake") }
+          OutlinedButton(onClick = { onAction("as_is") }) { Text("Send anyway") }
+        }
+      }
+      res.sameAs?.let { n ->
+        Text("May repeat nearby report ${n.n}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+        Text("“${n.note.take(100)}”", style = MaterialTheme.typography.bodyMedium)
+        Text("${n.metres} m away, ${n.minutesAgo} min ago", style = MaterialTheme.typography.bodySmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          if (hasPhoto) Button(onClick = { onAction("no_photo") }) { Text("Send note only") }
+          OutlinedButton(onClick = { onAction("as_is") }) { Text("Send anyway") }
+          TextButton(onClick = { onAction("cancel") }) { Text("Cancel") }
+        }
+        if (hasPhoto) Text("Sending the note only spares the mesh a photo it may already carry.", style = MaterialTheme.typography.bodySmall)
+      }
+    }
+  }
+}
+
+@Composable
+private fun TaskBriefView(b: BriefState) {
+  when (b) {
+    BriefState.Working -> Text("Preparing a brief…", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    is BriefState.Unavailable -> Text(b.message, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    is BriefState.Ready -> Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Text("Brief · ${if (b.onDevice) "On this phone" else "Cloud"}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+      b.brief.points.forEachIndexed { i, p ->
+        val src = b.reports.firstOrNull { it.n == p.report }
+        Text("${i + 1}. ${p.text}", style = MaterialTheme.typography.bodyMedium)
+        src?.let {
+          val where = it.metres?.let { m -> "$m m from the task's first report, " } ?: ""
+          Text("From report ${it.n} ($where${it.minutesAgo} min ago): “${it.note.take(100)}”", style = MaterialTheme.typography.bodySmall)
+        }
+      }
+      if (b.brief.caution.isNotBlank()) Text("Caution: ${b.brief.caution}", style = MaterialTheme.typography.bodyMedium)
+      Text("AI suggests; you decide. Shown on this phone only, never sent.", style = MaterialTheme.typography.bodySmall)
+    }
   }
 }
 
@@ -314,7 +428,9 @@ private fun TasksTab(vm: FieldViewModel, s: UiState) {
               Button(onClick = { vm.setTask(t, "done") }) { Text("Done") }
               OutlinedButton(onClick = { vm.setTask(t, "unable") }) { Text("Unable") }
             }
+            OutlinedButton(onClick = { vm.briefTask(t) }, enabled = s.briefs[t.taskId] != BriefState.Working) { Text("Brief me") }
           }
+          s.briefs[t.taskId]?.let { TaskBriefView(it) }
         }
       }
     }

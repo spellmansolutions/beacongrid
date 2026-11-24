@@ -178,3 +178,31 @@ test('briefing text: empty brackets left by stripped ids are removed', () => {
   assert.equal(briefing?.points[0].text, 'Mudslide blocks the north road.');
   assert.equal(briefing?.unchecked, 'x');
 });
+
+test('handover scope: only reports new, newly tagged or newly confirmed since the time given', async () => {
+  const { changedSince, briefingInput, briefingPrompt } = await import('../src/ai/briefing.ts');
+  const base = {
+    createdEventId: 'e', authorDeviceId: 'a', kind: 'note' as const, humanStatement: 'x', location: null,
+    privacyClass: 'general' as const, evidenceHashes: [], aiDisagreement: false, cloudAccepted: false,
+  };
+  const old = { ...base, observationId: 'obs-old', occurredAt: '2026-11-24T08:00:00.000Z', recordedAt: '2026-11-24T08:00:00.000Z', suggestions: [], confirmed: null };
+  const fresh = { ...old, observationId: 'obs-new', occurredAt: '2026-11-24T10:00:00.000Z', recordedAt: '2026-11-24T10:00:00.000Z' };
+  const reconfirmed = { ...old, observationId: 'obs-conf', confirmed: { eventId: 'c', category: 'flooding', tags: [], accessState: 'blocked', summary: '', disposition: 'accepted' as const, byDeviceId: 'w', at: '2026-11-24T09:30:00.000Z' } };
+  const since = '2026-11-24T09:00:00.000Z';
+  assert.equal(changedSince(old, since), false);
+  assert.equal(changedSince(fresh, since), true);
+  assert.equal(changedSince(reconfirmed, since), true);
+  const input = briefingInput([old, fresh, reconfirmed], { lat: 37.7749, lon: -122.4194 }, since);
+  assert.deepEqual(input.reports.map((r) => r.id).sort(), ['obs-conf', 'obs-new']);
+  assert.match(briefingPrompt(input), /shift handover/);
+});
+
+test('briefing text drops field labels the model echoed with no ids after them', async () => {
+  const { validateBriefing } = await import('../src/ai/briefing.ts');
+  const raw = JSON.stringify({
+    headline: 'Roads blocked',
+    points: [{ text: 'Mudslide blocking the road on Elm (observationId: ).', observationIds: ['obs-1'] }],
+    unchecked: '',
+  });
+  assert.equal(validateBriefing(raw, new Set(['obs-1'])).briefing!.points[0].text, 'Mudslide blocking the road on Elm.');
+});

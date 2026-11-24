@@ -52,7 +52,11 @@ data class FieldObservation(
   val suggestions: List<Suggestion> = emptyList(),
   val confirmed: Confirmed? = null,
   val cloudAccepted: Boolean = false,
+  /** Where it was reported (simulated in the demo); null if the report has none. */
+  val location: GeoPoint? = null,
 )
+
+data class GeoPoint(val latE7: Long, val lonE7: Long)
 
 data class FieldTask(
   val taskId: String,
@@ -62,6 +66,8 @@ data class FieldTask(
   val approvedBy: String,
   val status: String,
   val createdAt: String,
+  /** Reports the commander cited when approving the task. */
+  val observationIds: List<String> = emptyList(),
 )
 
 data class IncidentView(
@@ -86,6 +92,7 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
           id, e.eventId, e.authorDeviceId, e.occurredAt, if (p["kind"]?.string == "photo") "photo" else "note",
           p["humanStatement"]?.string ?: "", if (p["privacyClass"]?.string == "person_related") "person_related" else "general",
           p["evidenceHashes"]?.stringList ?: emptyList(),
+          location = p["location"]?.let { l -> l["latE7"]?.long?.let { lat -> l["lonE7"]?.long?.let { lon -> GeoPoint(lat, lon) } } },
         )
       }
       "task.created" -> {
@@ -93,7 +100,7 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
         val id = p["taskId"]?.string ?: continue
         val by = p["approvedBy"]?.string?.takeIf { it.isNotEmpty() } ?: continue
         if (id in tasks) continue
-        tasks[id] = FieldTask(id, e.eventId, p["description"]?.string ?: "", p["assigneeDeviceId"]?.string, by, "open", e.occurredAt)
+        tasks[id] = FieldTask(id, e.eventId, p["description"]?.string ?: "", p["assigneeDeviceId"]?.string, by, "open", e.occurredAt, p["observationIds"]?.stringList ?: emptyList())
       }
       "sync.cloud_accepted" -> accepted += p["eventIds"]?.stringList ?: emptyList()
     }

@@ -4,14 +4,22 @@ import SwiftUI
 
 struct RootView: View {
   @Environment(FieldModel.self) private var model
+  /// Scripted Simulator runs (simctl cannot tap) may open on another tab: BEACONGRID_TAB=journal|tasks|status.
+  @State private var tab: String = {
+    #if DEBUG
+      return ProcessInfo.processInfo.environment["BEACONGRID_TAB"] ?? "report"
+    #else
+      return "report"
+    #endif
+  }()
 
   var body: some View {
-    TabView {
-      Tab("Report", systemImage: "square.and.pencil") { NavigationStack { CaptureView() } }
-      Tab("Journal", systemImage: "list.bullet.rectangle") { NavigationStack { JournalView() } }
-      Tab("Tasks", systemImage: "checklist") { NavigationStack { TasksView() } }
+    TabView(selection: $tab) {
+      Tab("Report", systemImage: "square.and.pencil", value: "report") { NavigationStack { CaptureView() } }
+      Tab("Journal", systemImage: "list.bullet.rectangle", value: "journal") { NavigationStack { JournalView() } }
+      Tab("Tasks", systemImage: "checklist", value: "tasks") { NavigationStack { TasksView() } }
         .badge(model.myTasks.filter { $0.status == "open" }.count)
-      Tab("Status", systemImage: "antenna.radiowaves.left.and.right") { NavigationStack { StatusView() } }
+      Tab("Status", systemImage: "antenna.radiowaves.left.and.right", value: "status") { NavigationStack { StatusView() } }
     }
   }
 }
@@ -56,8 +64,15 @@ struct CaptureView: View {
   @State private var personRelated = false
   @State private var pickerItem: PhotosPickerItem?
   @State private var photo: Data?
-  @State private var saving = false
+  @State private var stage: Stage = .idle
+  @State private var place: (lat: Double, lon: Double)?
+  @State private var checkTask: Task<Void, Never>?
   @FocusState private var focused: Bool
+
+  enum Stage: Equatable {
+    case idle, checking, saving
+    case review(PreSendResult)
+  }
 
   var body: some View {
     Form {
@@ -76,25 +91,27 @@ struct CaptureView: View {
             : "Saved to this phone first. Apple's on-device model structures the note; photos are tagged by the first device on the mesh that has an image model."
         )
       }
-      Section {
-        Button {
-          Task {
-            saving = true
-            focused = false
-            await model.saveReport(note: note, personRelated: personRelated, photo: photo)
-            note = ""
-            personRelated = false
-            photo = nil
-            pickerItem = nil
-            saving = false
-          }
-        } label: {
-          HStack {
-            Text(saving ? "Saving…" : "Save report")
-            if saving { Spacer(); ProgressView() }
-          }
+      switch stage {
+      case .idle:
+        Section {
+          Button(action: submit) { Text("Save report") }
+            .disabled(note.trimmingCharacters(in: .whitespaces).isEmpty && photo == nil)
         }
-        .disabled(saving || (note.trimmingCharacters(in: .whitespaces).isEmpty && photo == nil))
+      case .checking:
+        Section {
+          HStack {
+            ProgressView()
+            Text(model.modelAvailability.isAvailable ? "Checking on this phone…" : "Checking by rules…").padding(.leading, 6)
+            Spacer()
+            Button("Skip", action: skip)
+          }
+        } footer: {
+          Text("Looks for personal details and repeats of nearby reports before the report is sealed. Nothing leaves this phone.")
+        }
+      case .saving:
+        Section { HStack { Text("Saving…"); Spacer(); ProgressView() } }
+      case .review(let r):
+        PreSendReview(result: r, hasPhoto: photo != nil) { action in apply(action, to: r) }
       }
       if let latest = model.myReports.first {
         Section("Last report") { ReportRow(obs: latest) }
@@ -111,6 +128,73 @@ struct CaptureView: View {
     }
   }
 
+  /// Save: run the pre-send check first (on this phone only), then seal it or show what was found.
+  private func submit() {
+    focused = false
+    let at = model.newReportLocation()
+    place = at
+    guard !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      Task { await send() }
+      return
+    }
+    stage = .checking
+    let text = note
+    checkTask = Task {
+      let r = await model.preSendCheck(note: text, at: at)
+      guard !Task.isCancelled, stage == .checking else { return }
+      if r.personal == nil && r.sameAs == nil { await send() } else { stage = .review(r) }
+    }
+  }
+
+  private func skip() {
+    checkTask?.cancel()
+    model.say("Pre-send check skipped; sending as written")
+    Task { await send() }
+  }
+
+  private func apply(_ action: PreSendReview.Action, to r: PreSendResult) {
+    var rest = r
+    switch action {
+    case .sendRedacted:
+      note = r.personal?.redacted ?? note
+      model.say("Pre-send: sending the redacted note")
+      rest.personal = nil
+    case .markPerson:
+      personRelated = true
+      model.say("Pre-send: marked as about a person; it stays on this phone")
+      rest.personal = nil
+    case .edit:
+      model.say("Pre-send: back to editing")
+      stage = .idle
+      focused = true
+      return
+    case .noteOnly:
+      photo = nil
+      pickerItem = nil
+      model.say("Pre-send: same as nearby report \(r.sameAs?.n ?? 0); sending the note without the photo")
+      rest.sameAs = nil
+    case .sendAnyway:
+      model.say("Pre-send: same as nearby report \(r.sameAs?.n ?? 0); sending anyway")
+      rest.sameAs = nil
+    case .cancel:
+      model.say("Pre-send: cancelled; the report was not saved")
+      stage = .idle
+      return
+    }
+    if rest.personal == nil && rest.sameAs == nil { Task { await send() } } else { stage = .review(rest) }
+  }
+
+  private func send() async {
+    stage = .saving
+    await model.saveReport(note: note, personRelated: personRelated, photo: photo, at: place)
+    note = ""
+    personRelated = false
+    photo = nil
+    pickerItem = nil
+    place = nil
+    stage = .idle
+  }
+
   /// Field photos are downscaled before they enter the journal: smaller mesh frames, same evidence.
   private func downscale(_ img: UIImage, maxSide: CGFloat = 1280) -> Data? {
     let scale = min(1, maxSide / max(img.size.width, img.size.height))
@@ -119,6 +203,55 @@ struct CaptureView: View {
     format.scale = 1
     return UIGraphicsImageRenderer(size: size, format: format).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
       .jpegData(compressionQuality: 0.85)
+  }
+}
+
+/// What the pre-send check found, one finding at a time: personal details first, then a repeat.
+struct PreSendReview: View {
+  enum Action { case sendRedacted, markPerson, edit, noteOnly, sendAnyway, cancel }
+  let result: PreSendResult
+  let hasPhoto: Bool
+  let act: (Action) -> Void
+
+  var body: some View {
+    if let p = result.personal {
+      Section {
+        Text("This note has personal details: \(p.kinds.map { $0.rawValue.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")).")
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Redacted").font(.caption).foregroundStyle(.secondary)
+          Text(p.redacted)
+        }
+        Button("Send redacted") { act(.sendRedacted) }.bold()
+        Button("Mark as about a person") { act(.markPerson) }
+        Button("Edit") { act(.edit) }
+      } header: {
+        Text("Before you send")
+      } footer: {
+        CheckedBy(result: result)
+      }
+    } else if let d = result.sameAs {
+      Section {
+        Text("Looks the same as nearby report \(d.n):")
+        Text("“\(d.note)”").italic()
+        Text("\(d.metres) m away · \(d.minutesAgo) min ago").font(.callout).foregroundStyle(.secondary)
+        if hasPhoto { Button("Send note only") { act(.noteOnly) } }
+        Button("Send anyway") { act(.sendAnyway) }.bold()
+        Button("Cancel", role: .cancel) { act(.cancel) }
+      } header: {
+        Text("Already reported?")
+      } footer: {
+        CheckedBy(result: result)
+      }
+    }
+  }
+
+  struct CheckedBy: View {
+    let result: PreSendResult
+    var body: some View {
+      Label(
+        result.checkedBy == .model ? "Checked on this iPhone (Apple on-device model)" : "Checked by rules only",
+        systemImage: result.checkedBy == .model ? "iphone" : "list.bullet.rectangle")
+    }
   }
 }
 
@@ -285,6 +418,7 @@ struct TasksView: View {
         VStack(alignment: .leading, spacing: 6) {
           Text(t.description).font(.headline)
           Text("Approved by \(t.approvedBy) · \(t.status.replacingOccurrences(of: "_", with: " "))").font(.caption).foregroundStyle(.secondary)
+          TaskBriefBox(task: t)
           HStack {
             if t.status == "open" { Button("Acknowledge") { Task { await model.setTask(t, status: "acknowledged") } }.buttonStyle(.borderedProminent) }
             if t.status == "acknowledged" || t.status == "in_progress" {
@@ -297,6 +431,57 @@ struct TasksView: View {
       }
     }
     .navigationTitle("Tasks")
+  }
+}
+
+/// "Brief me": a short brief from this phone's journal, every point citing a report. Shown only.
+struct TaskBriefBox: View {
+  @Environment(FieldModel.self) private var model
+  let task: FieldTask
+  @State private var working = false
+  @State private var shown: (result: TaskBriefResult, reports: [TaskBriefReport])?
+  @State private var error: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if let shown {
+        Label(shown.result.route == "ON_DEVICE" ? "On this iPhone" : "Cloud", systemImage: shown.result.route == "ON_DEVICE" ? "iphone" : "cloud")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(shown.result.route == "ON_DEVICE" ? Color.green : Color.blue)
+        ForEach(Array(shown.result.brief.points.enumerated()), id: \.offset) { _, p in
+          VStack(alignment: .leading, spacing: 2) {
+            Text("• " + p.text).font(.subheadline)
+            if let r = shown.reports.first(where: { $0.n == p.report }) {
+              Text("Report \(r.n): “\(r.note)”\(r.metres.map { " · \($0) m" } ?? "") · \(r.minutesAgo) min ago")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+          }
+        }
+        if !shown.result.brief.caution.isEmpty {
+          Label(shown.result.brief.caution, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.orange)
+        }
+        Text("AI brief from reports on this phone; check the cited reports. Not saved or sent.").font(.caption).foregroundStyle(.secondary)
+      } else if let error {
+        Text(error).font(.caption).foregroundStyle(.orange)
+      }
+      if shown == nil {
+        Button {
+          Task {
+            working = true
+            error = nil
+            do { shown = try await model.briefTask(task) } catch { self.error = error.localizedDescription }
+            working = false
+          }
+        } label: {
+          HStack {
+            Text(working ? "Briefing…" : "Brief me")
+            if working { ProgressView() }
+          }
+        }
+        .buttonStyle(.bordered)
+        .disabled(working)
+      }
+    }
   }
 }
 

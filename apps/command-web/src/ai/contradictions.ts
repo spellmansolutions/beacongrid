@@ -119,8 +119,12 @@ export function findContradictions(
       blocked: blocked.map(strip).sort(byTime),
       open: open.map(strip).sort(byTime),
       spanM: Math.round(spanM),
-      mayHaveCleared: Date.parse(earliest(open)) - Date.parse(latest(blocked)) >= CHANGE_GAP_MS,
-      mayHaveClosed: Date.parse(earliest(blocked)) - Date.parse(latest(open)) >= CHANGE_GAP_MS,
+      mayHaveCleared:
+        Date.parse(earliest(open)) - Date.parse(latest(blocked)) >=
+        CHANGE_GAP_MS,
+      mayHaveClosed:
+        Date.parse(earliest(blocked)) - Date.parse(latest(open)) >=
+        CHANGE_GAP_MS,
       observationIds: ids,
     });
   }

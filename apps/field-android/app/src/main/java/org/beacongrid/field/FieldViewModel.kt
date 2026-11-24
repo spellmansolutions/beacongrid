@@ -18,6 +18,7 @@ import java.time.Instant
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,9 +29,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.beacongrid.mesh.AiOutput
 import org.beacongrid.mesh.DeliveryState
+import org.beacongrid.mesh.FieldChecks
 import org.beacongrid.mesh.FieldObservation
 import org.beacongrid.mesh.FieldTask
 import org.beacongrid.mesh.FileStore
+import org.beacongrid.mesh.GeoPoint
 import org.beacongrid.mesh.IncidentView
 import org.beacongrid.mesh.Json
 import org.beacongrid.mesh.MeshEvent
@@ -49,6 +52,23 @@ sealed interface AiState {
 
 data class LogLine(val at: Instant, val text: String)
 
+/** A report the responder tapped Save on, not yet sealed into the journal. [jpeg] is already downscaled. */
+data class Draft(val note: String, val personRelated: Boolean, val jpeg: ByteArray?, val lat: Double, val lon: Double)
+
+/** The pre-send check between Save and the journal. */
+sealed interface PreSendState {
+  val draft: Draft
+  data class Checking(override val draft: Draft, val onDevice: Boolean) : PreSendState
+  data class Review(override val draft: Draft, val result: FieldChecks.PreSendResult) : PreSendState
+}
+
+/** A task brief, shown on this phone only: never journaled or sent. */
+sealed interface BriefState {
+  data object Working : BriefState
+  data class Ready(val brief: FieldChecks.TaskBrief, val reports: List<FieldChecks.BriefReport>, val onDevice: Boolean) : BriefState
+  data class Unavailable(val message: String) : BriefState
+}
+
 data class UiState(
   val deviceId: String = "",
   val incidentId: String = "",
@@ -65,6 +85,10 @@ data class UiState(
   val blobs: Set<String> = emptySet(),
   val ai: Map<String, AiState> = emptyMap(),
   val log: List<LogLine> = emptyList(),
+  val preSend: PreSendState? = null,
+  /** Set when a review sends the responder back to the form (Edit, Retake); the form refills from it. */
+  val formRestore: Draft? = null,
+  val briefs: Map<String, BriefState> = emptyMap(),
 ) {
   /** RadioSim's simulated uplink when connected to it; the real network otherwise. */
   val uplink: Boolean get() = if (radio == RadioSimTransport.Status.OPEN) simUplink && networkUp else networkUp
@@ -209,37 +233,162 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
 
   // ---- capture ----------------------------------------------------------------
 
+  // ---- pre-send check ------------------------------------------------------------
+
+  private var checkJob: Job? = null
+
+  /**
+   * Save tapped: check the report on this phone before it is sealed into the journal. With
+   * Gemini Nano, one on-device call (never the cloud); without it, the rules alone. Nothing
+   * found: sealed as before. Otherwise the responder reviews the findings.
+   * [at] pins the simulated location (scripted takes); otherwise a random spot near the incident centre.
+   * [scripted] (debug runs, nobody can tap): applies a redaction if personal details were found, else sends as is.
+   */
+  fun saveReport(note: String, personRelated: Boolean, photo: ByteArray?, at: Pair<Double, Double>? = null, scripted: Boolean = false) {
+    if (_state.value.preSend != null) return
+    checkJob = viewModelScope.launch {
+      ready.await()
+      val jpeg = photo?.let { withContext(Dispatchers.Default) { downscale(it) } }
+      // Demo location near the simulated incident centre; flagged as simulated everywhere.
+      val draft = Draft(
+        note.trim().take(280), personRelated, jpeg,
+        at?.first ?: (37.7749 + Random.nextDouble(-0.004, 0.004)), at?.second ?: (-122.4194 + Random.nextDouble(-0.004, 0.004)),
+      )
+      val local = _state.value.model == FieldAI.ModelState.AVAILABLE
+      _state.update { it.copy(preSend = PreSendState.Checking(draft, local)) }
+      var result = check(draft, local)
+      // A report already marked as about a person stays on this phone: personal details are expected.
+      if (draft.personRelated) result = result.copy(personal = null)
+      val by = if (result.checkedBy == "model") "on this phone (Gemini Nano)" else "by rules only"
+      if (result.clean) {
+        say("Pre-send check $by: nothing found")
+        _state.update { it.copy(preSend = null) }
+        seal(draft)
+        return@launch
+      }
+      say("Pre-send check $by: ${findings(result)}")
+      if (scripted) {
+        _state.update { it.copy(preSend = null) }
+        val p = result.personal
+        if (p != null) {
+          say("Scripted run: sending the redacted note")
+          seal(draft.copy(note = p.redacted))
+        } else {
+          say("Scripted run: sending as is")
+          seal(draft)
+        }
+        return@launch
+      }
+      _state.update { it.copy(preSend = PreSendState.Review(draft, result)) }
+    }
+  }
+
+  private suspend fun check(draft: Draft, local: Boolean): FieldChecks.PreSendResult {
+    if (!local || draft.note.isBlank() && draft.jpeg == null) return FieldChecks.rulesOnlyPreSend(draft.note)
+    return try {
+      val nearby = FieldChecks.nearbyReports(
+        _state.value.view.observations.values, GeoPoint((draft.lat * 1e7).toLong(), (draft.lon * 1e7).toLong()), Instant.now(),
+      )
+      val bitmap = draft.jpeg?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+      FieldAI.preSend(bitmap, draft.note, nearby)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      say("On-device check failed (${e.message}); rules only")
+      FieldChecks.rulesOnlyPreSend(draft.note)
+    }
+  }
+
+  private fun findings(r: FieldChecks.PreSendResult): String = listOfNotNull(
+    r.personal?.let { "personal details (${it.kinds.joinToString { k -> k.replace('_', ' ') }})" },
+    r.photoProblem.takeIf { it != "none" }?.let { "photo ${it.replace('_', ' ')}" },
+    r.sameAs?.let { "may repeat nearby report ${it.n} (${it.metres} m, ${it.minutesAgo} min ago)" },
+  ).joinToString("; ")
+
+  /** Skip the check and save as written. */
+  fun skipCheck() {
+    val p = _state.value.preSend ?: return
+    checkJob?.cancel()
+    _state.update { it.copy(preSend = null) }
+    say("Pre-send check skipped")
+    viewModelScope.launch { seal(p.draft) }
+  }
+
+  /** Resolve a review: [action] is one of redacted, person, as_is, no_photo, edit, retake, cancel. */
+  fun resolveReview(action: String) {
+    val p = _state.value.preSend as? PreSendState.Review ?: return
+    val d = p.draft
+    _state.update { it.copy(preSend = null) }
+    when (action) {
+      "redacted" -> { say("Sent the redacted note"); viewModelScope.launch { seal(d.copy(note = p.result.personal?.redacted ?: d.note)) } }
+      "person" -> { say("Marked as about a person: stays on this phone"); viewModelScope.launch { seal(d.copy(personRelated = true)) } }
+      "as_is" -> { say("Sent as is"); viewModelScope.launch { seal(d) } }
+      "no_photo" -> { say("Sent the note only, without the photo"); viewModelScope.launch { seal(d.copy(jpeg = null)) } }
+      "edit" -> { say("Back to the report to edit"); _state.update { it.copy(formRestore = d) } }
+      "retake" -> { say("Photo dropped: attach another"); _state.update { it.copy(formRestore = d.copy(jpeg = null)) } }
+      else -> { say("Report not sent"); _state.update { it.copy(formRestore = d) } }
+    }
+  }
+
+  fun formRestored() = _state.update { it.copy(formRestore = null) }
+
   /** Journal first, then try to tag. A saved report is never lost to a model or network failure. */
-  /** [at] pins the simulated location (scripted takes); otherwise a random spot near the incident centre. */
-  fun saveReport(note: String, personRelated: Boolean, photo: ByteArray?, at: Pair<Double, Double>? = null) = viewModelScope.launch {
+  private suspend fun seal(d: Draft) {
     ready.await()
-    val trimmed = note.trim().take(280)
-    val jpeg = photo?.let { withContext(Dispatchers.Default) { downscale(it) } }
     val observationId = "obs-" + ulid().takeLast(10).lowercase()
     withContext(Dispatchers.IO) {
-      val evidence = jpeg?.let { listOf(node.addBlob("image/jpeg", it).hash) } ?: emptyList()
-      // Demo location near the simulated incident centre; flagged as simulated everywhere.
-      val lat = at?.first ?: (37.7749 + Random.nextDouble(-0.004, 0.004))
-      val lon = at?.second ?: (-122.4194 + Random.nextDouble(-0.004, 0.004))
+      val evidence = d.jpeg?.let { listOf(node.addBlob("image/jpeg", it).hash) } ?: emptyList()
       node.append(
         "observation.created",
         mapOf(
           "observationId" to Json.of(observationId),
-          "kind" to Json.of(if (jpeg != null) "photo" else "note"),
-          "humanStatement" to Json.of(trimmed),
-          "privacyClass" to Json.of(if (personRelated) "person_related" else "general"),
+          "kind" to Json.of(if (d.jpeg != null) "photo" else "note"),
+          "humanStatement" to Json.of(d.note),
+          "privacyClass" to Json.of(if (d.personRelated) "person_related" else "general"),
           "location" to Json.obj(
-            "latE7" to Json.of((lat * 1e7).toLong()), "lonE7" to Json.of((lon * 1e7).toLong()),
+            "latE7" to Json.of((d.lat * 1e7).toLong()), "lonE7" to Json.of((d.lon * 1e7).toLong()),
             "accuracyM" to Json.of(12), "simulated" to Json.of(true),
           ),
           "evidenceHashes" to Json.strings(evidence),
         ),
       )
     }
-    say(if (jpeg != null) "Photo report saved to the journal" else "Note saved to the journal")
+    say(if (d.jpeg != null) "Photo report saved to the journal" else "Note saved to the journal")
     refresh()
     structure(observationId)
   }
+
+  // ---- task briefing --------------------------------------------------------------
+
+  /** A short brief from this phone's own journal. Shown only: never journaled or sent. */
+  fun briefTask(task: FieldTask) = viewModelScope.launch {
+    val s = _state.value
+    val input = FieldChecks.taskBriefInput(task, s.view.observations, Instant.now())
+    if (input.reports.isEmpty()) {
+      setBrief(task.taskId, BriefState.Unavailable("No reports on this phone for this task yet."))
+      return@launch
+    }
+    setBrief(task.taskId, BriefState.Working)
+    try {
+      val r = FieldAI.taskBrief(task.description, input, s.uplink, s.model == FieldAI.ModelState.AVAILABLE)
+      val brief = r.brief
+      if (brief == null) {
+        setBrief(task.taskId, BriefState.Unavailable("The model gave no brief that cites a report. Read the reports yourself."))
+        say("Task brief: no usable answer")
+      } else {
+        setBrief(task.taskId, BriefState.Ready(brief, input.reports, r.onDevice))
+        say("Task brief ${if (r.onDevice) "on this phone" else "from the cloud"}: ${brief.points.size} points")
+      }
+    } catch (e: FieldAI.NoRoute) {
+      setBrief(task.taskId, BriefState.Unavailable(e.message ?: "Needs an on-device model or the uplink."))
+      say("Task brief: ${e.message}")
+    } catch (e: Exception) {
+      setBrief(task.taskId, BriefState.Unavailable("Brief failed: ${e.message}"))
+      say("Task brief failed: ${e.message}")
+    }
+  }
+
+  private fun setBrief(id: String, b: BriefState) = _state.update { it.copy(briefs = it.briefs + (id to b)) }
 
   fun structure(observationId: String) = viewModelScope.launch {
     val obs = _state.value.view.observations[observationId] ?: return@launch

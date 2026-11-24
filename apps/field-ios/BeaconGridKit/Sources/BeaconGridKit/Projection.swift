@@ -59,6 +59,30 @@ public struct Confirmed: Sendable, Equatable {
   public var byDeviceId: String
 }
 
+/// A point in E7 degrees, as in observation.created's `location`.
+public struct GeoPoint: Sendable, Equatable {
+  public var latE7: Int64
+  public var lonE7: Int64
+  public init(latE7: Int64, lonE7: Int64) {
+    self.latE7 = latE7
+    self.lonE7 = lonE7
+  }
+
+  init?(_ v: JSONValue?) {
+    guard let o = v?.object, let lat = Self.number(o["latE7"]), let lon = Self.number(o["lonE7"]) else { return nil }
+    latE7 = lat
+    lonE7 = lon
+  }
+
+  private static func number(_ v: JSONValue?) -> Int64? {
+    switch v {
+    case .int(let i): i
+    case .double(let d) where d.isFinite: Int64(d.rounded())
+    default: nil
+    }
+  }
+}
+
 public struct FieldObservation: Sendable, Identifiable, Equatable {
   public var id: String { observationId }
   public var observationId: String
@@ -72,6 +96,7 @@ public struct FieldObservation: Sendable, Identifiable, Equatable {
   public var suggestions: [Suggestion] = []
   public var confirmed: Confirmed?
   public var cloudAccepted = false
+  public var location: GeoPoint? = nil
 }
 
 public struct FieldTask: Sendable, Identifiable, Equatable {
@@ -83,6 +108,8 @@ public struct FieldTask: Sendable, Identifiable, Equatable {
   public var approvedBy: String
   public var status: String
   public var createdAt: String
+  /// Reports the commander cited when approving the task.
+  public var observationIds: [String] = []
 }
 
 public struct IncidentView: Sendable, Equatable {
@@ -105,13 +132,13 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
         observationId: id, createdEventId: e.eventId, authorDeviceId: e.authorDeviceId, occurredAt: e.occurredAt,
         kind: p["kind"]?.string == "photo" ? "photo" : "note", humanStatement: p["humanStatement"]?.string ?? "",
         privacyClass: p["privacyClass"]?.string == "person_related" ? "person_related" : "general",
-        evidenceHashes: p["evidenceHashes"]?.stringArray ?? [])
+        evidenceHashes: p["evidenceHashes"]?.stringArray ?? [], location: GeoPoint(p["location"]))
     case "task.created":
       // A task without a named approver is ignored: AI can never dispatch.
       guard let id = p["taskId"]?.string, v.tasks[id] == nil, let by = p["approvedBy"]?.string, !by.isEmpty else { continue }
       v.tasks[id] = FieldTask(
         taskId: id, eventId: e.eventId, description: p["description"]?.string ?? "", assigneeDeviceId: p["assigneeDeviceId"]?.string,
-        approvedBy: by, status: "open", createdAt: e.occurredAt)
+        approvedBy: by, status: "open", createdAt: e.occurredAt, observationIds: p["observationIds"]?.stringArray ?? [])
     case "sync.cloud_accepted":
       v.cloudAccepted.formUnion(p["eventIds"]?.stringArray ?? [])
     default: break

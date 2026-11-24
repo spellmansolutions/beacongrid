@@ -141,12 +141,35 @@ and acts as a gateway: it uploads every journal event and photo it holds, import
 gateways uploaded (re-verifying every content hash), fetches photos it never received over the
 mesh, and records `sync.cloud_accepted`, which travels back over the mesh so field devices learn
 their reports are safe. Cutting a device's uplink in RadioSim takes its Firestore connection
-offline too.
+offline too. Person-related reports, and every AI answer, confirmation or photo about
+them, are never uploaded: they travel the mesh between field devices and the staging post only, and
+Command shows them as "on the mesh only".
+
+**Local AI at capture.** Every report entered on a phone or at Command gets one pre-send check
+before it is sealed, on-device only (checking a note for personal details by sending it away would
+defeat the point): personal details with a suggested redaction, an unusable photo (too dark,
+blurred, a recognisable face; Chrome and Android only, since Apple's on-device model is text only),
+and whether a report within 300 m in the last 3 hours already says the same thing, in which case
+the note can go without its photo. Rules for phone numbers, emails and titled names always run, so a
+device with no model still gets those. The model can add a personal-detail finding only by showing a
+redaction that replaces spans of the note and nothing else; on Chrome's CPU model it otherwise
+flagged clean notes. The person decides: send redacted, keep the wording, mark as about a person
+(stays on the phone), or edit. Measured in Chrome with Gemini Nano on the CPU: 9.6 to 12.4 s per
+check, one call per report.
+
+**Notes follow the mesh** like photos: a typed note from a device that could not structure it is
+structured at the first station with a model (Chrome on-device first), so it can take part in
+contradiction checks, briefings and leads.
+
+**Task briefing on the phone.** A task's "Brief me" button summarises the phone's own reports about
+that area (the task's cited reports, then others within 400 m): up to three points, each citing a
+report, and one caution. On-device first; the cloud only with an uplink. Shown only, never sent.
 
 **Briefing** (Briefing tab) gives the team lead a 30-second summary of the reports this station
 holds. It runs on-device first, so it works with the uplink down; with no local model it goes to
 the cloud. Every point must cite real reports, person-related reports are only counted, and the
-briefing is shown on the station only, never journaled or sent.
+briefing is shown on the station only, never journaled or sent. **Shift handover** writes the same
+briefing over only the reports that are new, newly tagged or newly confirmed since a chosen time.
 
 **Replay the run** (top of the map) steps through every event in the order it was recorded on its
 device; the queue, map and leads show the incident as it stood after that event, and Play runs it

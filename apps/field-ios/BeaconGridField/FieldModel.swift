@@ -106,9 +106,36 @@ final class FieldModel {
         for _ in 0..<40 where !runKnown { try? await Task.sleep(for: .milliseconds(250)) }
         let photo = env["BEACONGRID_AUTOREPORT_PHOTO"].flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
         let at = env["BEACONGRID_AUTOREPORT_LAT"].flatMap(Double.init).flatMap { lat in env["BEACONGRID_AUTOREPORT_LON"].flatMap(Double.init).map { (lat: lat, lon: $0) } }
-        await saveReport(note: note, personRelated: env["BEACONGRID_AUTOREPORT_PERSON"] == "1", photo: photo, at: at)
+        // No taps in a scripted run: check, log, apply a redaction if personal details were found.
+        let place = at ?? newReportLocation()
+        let check = await preSendCheck(note: note, at: place)
+        var send = note
+        if let p = check.personal {
+          send = p.redacted
+          say("Scripted run: sending the redacted note")
+        }
+        await saveReport(note: send, personRelated: env["BEACONGRID_AUTOREPORT_PERSON"] == "1", photo: photo, at: place)
       }
       autoAcknowledge = env["BEACONGRID_AUTOACK"] == "1"
+      // Scripted runs: brief the first task once one arrives, and write the result where a
+      // script can read it (Documents/autobrief.txt in the app container).
+      if env["BEACONGRID_AUTOBRIEF"] == "1" {
+        Task {
+          for _ in 0..<60 where myTasks.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
+          guard let task = myTasks.first else { return }
+          var out = "task: \(task.description)\n"
+          do {
+            let r = try await briefTask(task)
+            out += "route: \(r.result.route)\n"
+            for p in r.result.brief.points { out += "- \(p.text) [report \(p.report)]\n" }
+            out += "caution: \(r.result.brief.caution)\n"
+          } catch {
+            out += "error: \(error.localizedDescription)\n"
+          }
+          say("Scripted brief: \(out.replacingOccurrences(of: "\n", with: " | "))")
+          try? out.write(to: URL.documentsDirectory.appending(path: "autobrief.txt"), atomically: true, encoding: .utf8)
+        }
+      }
     #endif
   }
 
@@ -204,11 +231,49 @@ final class FieldModel {
   }
 
   func say(_ text: String) {
+    #if DEBUG
+      print("[activity] \(text)")  // scripted Simulator runs read this with `simctl launch --stdout`
+    #endif
     log.insert(LogLine(text: text), at: 0)
     if log.count > 100 { log.removeLast() }
   }
 
   // MARK: capture
+
+  /// Where a new report is (demo: a random spot near the simulated incident centre, flagged as
+  /// simulated everywhere). Chosen before the pre-send check so nearby reports are relative to it.
+  func newReportLocation() -> (lat: Double, lon: Double) {
+    (37.7749 + Double.random(in: -0.004...0.004), -122.4194 + Double.random(in: -0.004...0.004))
+  }
+
+  private func geoPoint(_ at: (lat: Double, lon: Double)) -> GeoPoint {
+    GeoPoint(latE7: Int64(at.lat * 1e7), lonE7: Int64(at.lon * 1e7))
+  }
+
+  /// Pre-send check before a report is sealed: on this phone's model or by rules, never the cloud.
+  func preSendCheck(note: String, at: (lat: Double, lon: Double)) async -> PreSendResult {
+    let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return rulesOnlyPreSend("") }
+    let nearby = nearbyReports(Array(view.observations.values), at: geoPoint(at), now: Date())
+    let started = Date()
+    let (r, modelError) = await FieldAI.preSendCheck(note: trimmed, nearby: nearby)
+    if let modelError { say("Pre-send check: on-device model failed (\(modelError)); rules only") }
+    let by = r.checkedBy == .model ? "on this iPhone (Apple on-device model)" : "by rules only"
+    var found: [String] = []
+    if let p = r.personal { found.append("personal details (\(p.kinds.map { $0.rawValue.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")))") }
+    if let d = r.sameAs { found.append("same as nearby report \(d.n) (\(d.metres) m, \(d.minutesAgo) min ago)") }
+    let ms = Int(Date().timeIntervalSince(started) * 1000)
+    say("Pre-send check \(by) in \(ms) ms: " + (found.isEmpty ? "nothing found" : found.joined(separator: "; ")))
+    return r
+  }
+
+  /// A short brief for a task from this phone's journal. Shown only: never journaled or sent.
+  func briefTask(_ task: FieldTask) async throws -> (result: TaskBriefResult, reports: [TaskBriefReport]) {
+    let input = taskBriefInput(task: task, observations: view.observations, now: Date())
+    let r = try await FieldAI.taskBrief(task: task.description, input: input, uplink: uplink)
+    say("Task brief made \(r.route == "ON_DEVICE" ? "on this phone" : "in the cloud") from \(input.reports.count) reports")
+    return (r, input.reports)
+  }
 
   /// Journal first, then try to structure. A saved report is never lost to a model or network failure.
   /// `at` pins the simulated location (scripted takes); otherwise a random spot near the incident centre.
@@ -222,8 +287,7 @@ final class FieldModel {
       }
       let observationId = "obs-" + String(ulid().suffix(10)).lowercased()
       // Demo location near the simulated incident centre; flagged as simulated everywhere.
-      let lat = at?.lat ?? (37.7749 + Double.random(in: -0.004...0.004))
-      let lon = at?.lon ?? (-122.4194 + Double.random(in: -0.004...0.004))
+      let (lat, lon) = at ?? newReportLocation()
       try await node.append(
         "observation.created",
         [

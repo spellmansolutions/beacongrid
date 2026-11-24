@@ -133,7 +133,7 @@ svg text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 <g stroke="currentColor" stroke-width="2" fill="none"><path d="M190 135H246M420 135H476M650 135H706"/><path d="M238 129l8 6-8 6M468 129l8 6-8 6M698 129l8 6-8 6"/></g>
 </svg>
 
-<h3>Six routed patterns</h3>
+<h3>Routed patterns</h3>
 <div class="tablewrap"><table>
 <tr><th>Pattern</th><th>Platform</th><th>Mode</th><th>What it does</th></tr>
 <tr><td><strong>Inference follows the mesh</strong></td><td>Any phone → Command web in Chrome</td><td><code>PREFER_ON_DEVICE</code> on the peer</td><td>A phone with no local model sends its photo over the mesh. The first model-capable node it reaches (the staging-post laptop running Command web) tags it with Gemini Nano in Chrome, still without internet, and the suggestion syncs back to the author to confirm. The record names which device and model did the work.</td></tr>
@@ -142,7 +142,12 @@ svg text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 <tr><td><strong>Degraded-HQ triage</strong></td><td>Command web</td><td><code>PREFER_ON_DEVICE</code></td><td>Normalises and summarises single reports with Gemini Nano in Chrome, so the staging post and HQ keep working when the uplink is down.</td></tr>
 <tr><td><strong>Cloud second opinion</strong></td><td>Command web</td><td><code>ONLY_IN_CLOUD</code></td><td>When the uplink returns, cloud Gemini reads each photo at full resolution. Any disagreement with the on-device tags raises a human-review flag showing both answers.</td></tr>
 <tr><td><strong>Cross-report correlation</strong></td><td>Command web</td><td><code>ONLY_IN_CLOUD</code></td><td>Proposes that reports are related, citing observation IDs, contradictions and unknowns. Needs context only cloud has.</td></tr>
+<tr><td><strong>Notes follow the mesh too</strong> (24 Nov)</td><td>Command web</td><td><code>PREFER_ON_DEVICE</code></td><td>Typed notes a device could not structure (no model, no uplink) are structured at the first capable station, like photos, so they join contradiction checks, briefings and leads.</td></tr>
+<tr><td><strong>Pre-send check</strong> (24 Nov)</td><td>Android, iOS, Command web</td><td><code>ONLY_ON_DEVICE</code>, never cloud</td><td>One on-device call before a report is sealed: personal details with a redacted version, an unusable photo (too dark, blurred, a recognisable face; not on iOS, whose model is text only), and a repeat of a nearby recent report (send the note without the photo, sparing the mesh). Rules for phones, emails and titled names always run; the model can add a personal-detail finding only by showing a redaction that replaces spans of the note and nothing else. With no local model only the rules run.</td></tr>
+<tr><td><strong>Task briefing</strong> (24 Nov)</td><td>Android, iOS</td><td>on-device first, cloud with uplink</td><td>When a task reaches a phone: up to three points from the phone's own journal about the area, each citing a report, and one caution. Shown only.</td></tr>
+<tr><td><strong>Shift handover</strong> (24 Nov)</td><td>Command web</td><td>on-device first</td><td>The offline briefing limited to reports new, newly tagged or newly confirmed since a chosen time.</td></tr>
 </table></div>
+<p>Tried and dropped: asking the on-device model whether a photo "shows what the note describes". Gemini Nano on the CPU said no to a matching power-lines photo twice, so the check was removed rather than shipped as noise.</p>
 <p>The Android app calls Firebase AI Logic with <code>PREFER_ON_DEVICE</code> too. On a Gemini Nano 4 phone it would answer on-device; on the hardware we have it honestly reports "no local model", uses cloud when online, and hands the photo to the mesh when offline. Verifying the Android on-device path on a supported phone is stretch S1.</p>
 
 <h3>Inference router</h3>
