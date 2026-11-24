@@ -12,6 +12,13 @@ public final class RadioSimTransport: @unchecked Sendable {
     var data: WireMessage?
     var internet: Bool?
     var incidentId: String?
+    /// Where RadioSim has placed this device, in metres (absent from older servers).
+    var position: Position?
+  }
+
+  private struct Position: Decodable {
+    var x: Double
+    var y: Double
   }
 
   private struct Outgoing: Encodable {
@@ -28,6 +35,9 @@ public final class RadioSimTransport: @unchecked Sendable {
   private let onStatus: @Sendable (Status) -> Void
   /// Simulated uplink on/off, and the demo run every device should be in (nil before one).
   private let onEnv: @Sendable (Bool, String?) -> Void
+  /// This device's RadioSim position in metres; sent with every env message that carries one
+  /// (RadioSim resends it whenever the device is moved).
+  private let onPosition: @Sendable (SimPosition) -> Void
   private let lock = NSLock()
   private var task: URLSessionWebSocketTask?
   private var closed = false
@@ -41,7 +51,8 @@ public final class RadioSimTransport: @unchecked Sendable {
     platform: String = "ios",
     startOnline: Bool = false,
     onStatus: @escaping @Sendable (Status) -> Void = { _ in },
-    onEnv: @escaping @Sendable (Bool, String?) -> Void = { _, _ in }
+    onEnv: @escaping @Sendable (Bool, String?) -> Void = { _, _ in },
+    onPosition: @escaping @Sendable (SimPosition) -> Void = { _ in }
   ) {
     self.node = node
     self.url = url
@@ -50,6 +61,7 @@ public final class RadioSimTransport: @unchecked Sendable {
     self.startOnline = startOnline
     self.onStatus = onStatus
     self.onEnv = onEnv
+    self.onPosition = onPosition
   }
 
   public func start() { Task { await self.open() } }
@@ -122,6 +134,7 @@ public final class RadioSimTransport: @unchecked Sendable {
         if let from = m.from, let msg = m.data { await node.receive(from: from, msg) }
       case "env":
         onEnv(m.internet ?? false, m.incidentId)
+        if let p = m.position, p.x.isFinite, p.y.isFinite { onPosition(SimPosition(x: p.x, y: p.y)) }
       default: break
       }
     }

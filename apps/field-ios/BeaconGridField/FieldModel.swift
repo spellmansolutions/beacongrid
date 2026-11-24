@@ -2,6 +2,7 @@ import BeaconGridKit
 import Foundation
 import Network
 import Observation
+import UIKit
 
 /// The field device: journal, mesh node, RadioSim radio and read model. Capture never waits
 /// for a model or a network: a report is journaled first, then structured, then shared.
@@ -46,6 +47,16 @@ final class FieldModel {
   /// The name this phone gives itself (device.named), saved across launches and demo runs.
   private(set) var deviceName: String
 
+  /// Opt-in location sharing (UserDefaults, off by default). While on, the phone checks in with
+  /// its position over the mesh: at start, every few minutes and after moving.
+  private(set) var sharingLocation: Bool
+  /// Where RadioSim has placed this device (metres), once it has said.
+  private(set) var simPosition: SimPosition?
+  /// When this phone last checked in while sharing, and where it was then.
+  private(set) var lastCheckin: (at: Date, position: SimPosition?)?
+  /// The phone's (simulated) location from its RadioSim position, when known.
+  var currentLocation: MessageLocation? { simPosition.map { simLocation($0.x, $0.y) } }
+
   var radioSimURL: String {
     didSet { UserDefaults.standard.set(radioSimURL, forKey: "radioSimURL") }
   }
@@ -66,6 +77,10 @@ final class FieldModel {
   private var autoMessaged = false
   /** Set once RadioSim has said which demo run is live, so a scripted report lands in it. */
   private var runKnown = false
+  /// True while moving to another demo run's journal: check-ins wait for the new one.
+  private var switching = false
+  /// Roll calls being answered right now, so one is never answered twice.
+  private var answeringRollCalls: Set<String> = []
 
   init() {
     let defaults = UserDefaults.standard
@@ -80,7 +95,14 @@ final class FieldModel {
     radioSimURL =
       ProcessInfo.processInfo.environment["BEACONGRID_RADIOSIM_URL"] ?? defaults.string(forKey: "radioSimURL") ?? "ws://127.0.0.1:8787"
     deviceName = defaults.string(forKey: "deviceName") ?? ""
+    sharingLocation = defaults.bool(forKey: "shareLocation")
+    UIDevice.current.isBatteryMonitoringEnabled = true
     #if DEBUG
+      // Test hook for scripted Simulator runs: turn location sharing on at launch (it persists).
+      if ProcessInfo.processInfo.environment["BEACONGRID_SHARE"] == "1" {
+        sharingLocation = true
+        defaults.set(true, forKey: "shareLocation")
+      }
       // Test hook for scripted Simulator runs: name this phone at launch (published once the node is up).
       if let name = ProcessInfo.processInfo.environment["BEACONGRID_DEVICENAME"] {
         deviceName = cleanDeviceName(name)
@@ -117,6 +139,8 @@ final class FieldModel {
     await publishSavedName()
     say(modelAvailability.text)
     FieldAI.prewarm()
+    lastCheckin = nil
+    Task { await startCheckIn() }
     #if DEBUG
       // Test hook for scripted Simulator runs (simctl cannot tap): file one report at launch.
       let env = ProcessInfo.processInfo.environment
@@ -200,7 +224,8 @@ final class FieldModel {
     let t = RadioSimTransport(
       node: node, url: url, label: label, platform: "ios", startOnline: false,
       onStatus: { [weak self] s in Task { @MainActor in self?.radioStatus(s) } },
-      onEnv: { [weak self] on, run in Task { @MainActor in self?.env(on, run: run) } })
+      onEnv: { [weak self] on, run in Task { @MainActor in self?.env(on, run: run) } },
+      onPosition: { [weak self] p in Task { @MainActor in self?.moved(to: p) } })
     transport = t
     t.start()
   }
@@ -213,6 +238,7 @@ final class FieldModel {
 
   private func env(_ on: Bool, run: String?) {
     if let run, run != incidentId {
+      switching = true
       Task {
         await switchIncident(run)
         runKnown = true
@@ -234,6 +260,9 @@ final class FieldModel {
           say("A peer (\(label(env.authorDeviceId))) tagged your photo: \(env.payload["route"]?.string ?? "")")
         }
         if env.eventType == "task.created" { say("New task approved by \(env.payload["approvedBy"]?.string ?? "?")") }
+        if env.eventType == "rollcall.requested", env.authorDeviceId != deviceId, let id = env.payload["rollCallId"]?.string {
+          Task { await answerRollCall(id) }
+        }
         if env.eventType == "broadcast.issued" {
           say("\(env.payload["priority"]?.string == "urgent" ? "Urgent broadcast" : "Broadcast") from \(env.payload["issuedBy"]?.string ?? "?")")
         }
@@ -282,7 +311,9 @@ final class FieldModel {
   /// Where a new report is (demo: a random spot near the simulated incident centre, flagged as
   /// simulated everywhere). Chosen before the pre-send check so nearby reports are relative to it.
   func newReportLocation() -> (lat: Double, lon: Double) {
-    (37.7749 + Double.random(in: -0.004...0.004), -122.4194 + Double.random(in: -0.004...0.004))
+    // The RadioSim position when RadioSim has given one.
+    if let loc = currentLocation { return (loc.lat, loc.lon) }
+    return (37.7749 + Double.random(in: -0.004...0.004), -122.4194 + Double.random(in: -0.004...0.004))
   }
 
   private func geoPoint(_ at: (lat: Double, lon: Double)) -> GeoPoint {
@@ -379,6 +410,9 @@ final class FieldModel {
     while true {
       try? await Task.sleep(for: .seconds(10))
       clock = Date()
+      if sharingLocation, !switching, let last = lastCheckin, Date().timeIntervalSince(last.at) * 1000 >= checkinIntervalMs {
+        await checkIn("interval")
+      }
       let now = FieldAI.availability()
       if now != modelAvailability {
         modelAvailability = now
@@ -410,6 +444,7 @@ final class FieldModel {
 
   /// Command started a new demo run (announced by RadioSim): move to that incident's journal.
   private func switchIncident(_ run: String) async {
+    defer { switching = false }
     guard run != incidentId, run.range(of: "^[a-z0-9-]{3,40}$", options: .regularExpression) != nil else { return }
     transport?.close()
     incidentId = run
@@ -428,6 +463,8 @@ final class FieldModel {
     say("Joined demo run \(run)")
     // A new run's journal starts empty: tell the team this phone's name again.
     await publishSavedName()
+    lastCheckin = nil
+    if sharingLocation { await checkIn("start") }
   }
 
   func reset() async {
@@ -470,6 +507,80 @@ final class FieldModel {
       say("Could not save the name: \(error.localizedDescription)")
     }
   }
+
+  // MARK: location sharing and check-ins
+
+  /// Turn sharing on (checks in with the position) or off (one last check-in without one).
+  func setSharing(_ on: Bool) async {
+    guard on != sharingLocation else { return }
+    sharingLocation = on
+    UserDefaults.standard.set(on, forKey: "shareLocation")
+    if on {
+      say("Location sharing on: your position goes to the team over the mesh")
+      await checkIn("start")
+    } else {
+      await checkIn("sharing_off")
+      lastCheckin = nil
+      say("Location sharing off")
+    }
+  }
+
+  /// The launch check-in: once RadioSim has said which run is live (up to 10 s) and, briefly,
+  /// where this device is, so it lands in the right journal with a position.
+  private func startCheckIn() async {
+    for _ in 0..<40 where !runKnown { try? await Task.sleep(for: .milliseconds(250)) }
+    for _ in 0..<12 where simPosition == nil { try? await Task.sleep(for: .milliseconds(250)) }
+    // A run switch may have checked in already.
+    guard sharingLocation, lastCheckin == nil, !switching else { return }
+    await checkIn("start")
+  }
+
+  /// RadioSim moved this device (or said where it is): check in after moving CHECKIN_MOVE_M.
+  private func moved(to p: SimPosition) {
+    simPosition = p
+    guard sharingLocation, runKnown, !switching, let last = lastCheckin else { return }
+    if let from = last.position, from.distance(to: p) < checkinMoveM { return }
+    Task { await checkIn("moved") }
+  }
+
+  /// Battery percent from UIDevice; nil when unknown (the Simulator reports -1).
+  private var batteryPercent: Int? {
+    let level = UIDevice.current.batteryLevel
+    return level < 0 ? nil : min(100, max(0, Int((level * 100).rounded())))
+  }
+
+  /// Journal a device.checkin. It carries the position only while sharing; one without a
+  /// location tells the team sharing is off.
+  func checkIn(_ reason: String, rollCallId: String? = nil) async {
+    guard node != nil else { return }
+    var payload: [String: JSONValue] = ["reason": .string(reason)]
+    let loc = sharingLocation ? currentLocation : nil
+    if let loc { payload["location"] = loc.json }
+    if let b = batteryPercent { payload["battery"] = .int(Int64(b)) }
+    if let rollCallId { payload["rollCallId"] = .string(rollCallId) }
+    // Recorded before the append so a burst of moves checks in once.
+    if sharingLocation { lastCheckin = (Date(), simPosition) }
+    do {
+      try await node.append("device.checkin", payload)
+      say("Checked in (\(reason.replacingOccurrences(of: "_", with: " ")))" + (loc.map { _ in " with your position" } ?? " without a position"))
+      await refresh()
+    } catch {
+      say("Could not check in: \(error.localizedDescription)")
+    }
+  }
+
+  /// Answer a roll call from another device once per journal; the position goes only if sharing.
+  private func answerRollCall(_ id: String) async {
+    guard !answeringRollCalls.contains(id) else { return }
+    answeringRollCalls.insert(id)
+    defer { answeringRollCalls.remove(id) }
+    await refresh()
+    guard let rc = view.rollCalls[id], rc.answers[deviceId] == nil else { return }
+    await checkIn("rollcall", rollCallId: id)
+    say("Answered roll call from \(rc.issuedBy)")
+  }
+
+  var latestRollCallView: RollCall? { latestRollCall(view) }
 
   // MARK: chat
 

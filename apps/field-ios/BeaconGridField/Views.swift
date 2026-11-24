@@ -17,6 +17,8 @@ struct RootView: View {
     VStack(spacing: 0) {
       // While an urgent broadcast is active it stays on screen whatever the tab.
       UrgentBroadcastStrip { tab = "chat" }
+      // While location sharing is on, say so on every tab.
+      SharingLocationStrip()
       TabView(selection: $tab) {
         Tab("Report", systemImage: "square.and.pencil", value: "report") { NavigationStack { CaptureView() } }
         Tab("Journal", systemImage: "list.bullet.rectangle", value: "journal") { NavigationStack { JournalView() } }
@@ -86,6 +88,27 @@ struct FieldStatusStrip: View {
     .accessibilityLabel(
       "Radio \(model.radio == .open ? "on" : model.radio == .connecting ? "connecting" : "off"), \(model.peers.count) peers in range, uplink \(model.uplink ? "on" : "off"), on-device model \(model.modelAvailability.isAvailable ? "ready" : "not available")"
     )
+  }
+}
+
+/// A thin `ondevice` strip above every tab while this phone shares its location.
+struct SharingLocationStrip: View {
+  @Environment(FieldModel.self) private var model
+  var body: some View {
+    if model.sharingLocation {
+      HStack(spacing: 6) {
+        Image(systemName: "location.fill").imageScale(.small)
+        Text("SHARING LOCATION").font(Ledger.label)
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, Ledger.pad).padding(.vertical, 4)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .foregroundStyle(Ledger.onStrong)
+      .background(Ledger.ondevice)
+      .overlay(alignment: .bottom) { Rectangle().fill(Ledger.ink).frame(height: Ledger.hair) }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("Sharing your location with the team")
+    }
   }
 }
 
@@ -730,6 +753,37 @@ struct StatusView: View {
         LedgerField("On-device model", value: model.modelAvailability.text)
         LedgerRule()
         LedgerField("Uplink", value: model.uplink ? "online" : "offline")
+      }
+      LedgerCard {
+        Text("LOCATION SHARING")
+      } content: {
+        CardBody(spacing: 6) {
+          Toggle("Share my location with the team", isOn: Binding(get: { model.sharingLocation }, set: { v in Task { await model.setSharing(v) } }))
+            .tint(Ledger.ondevice)
+            .frame(minHeight: Ledger.minTap)
+          Text("Your position goes to the team over the mesh, never to the cloud. Every device that relays it can read it.").ledgerNote()
+        }
+        LedgerRule()
+        LedgerField(
+          "Position",
+          value: model.currentLocation.map { String(format: "%.5f, %.5f (simulated)", $0.lat, $0.lon) } ?? "not known yet")
+        LedgerRule()
+        LedgerField(
+          "Last check-in",
+          value: model.lastCheckin.map { clockTime(isoTimestamp($0.at)) } ?? (model.sharingLocation ? "not yet" : "off"))
+      }
+      if let rc = model.latestRollCallView {
+        LedgerCard {
+          Text("ROLL CALL")
+        } content: {
+          LedgerField("From", value: "\(rc.issuedBy) · \(clockTime(rc.at))")
+          LedgerRule()
+          LedgerField(
+            "This phone",
+            value: rc.answers[model.deviceId].map { "answered \(clockTime($0))" } ?? "not answered")
+          LedgerRule()
+          LedgerField("Answers heard", value: "\(rc.answers.count)")
+        }
       }
       VStack(alignment: .leading, spacing: 8) {
         LedgerCard {

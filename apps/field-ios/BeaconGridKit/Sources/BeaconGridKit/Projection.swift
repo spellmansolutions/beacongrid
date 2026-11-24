@@ -205,6 +205,9 @@ public struct IncidentView: Sendable, Equatable {
   public var broadcasts: [String: FieldBroadcast] = [:]
   /// Human-readable names devices gave themselves (device.named); the latest wins.
   public var deviceNames: [String: DeviceName] = [:]
+  /// Every device heard from (seed authors excluded): last event, last known position.
+  public var team: [String: TeamMember] = [:]
+  public var rollCalls: [String: RollCall] = [:]
   public var cloudAccepted: Set<String> = []
   public init() {}
 }
@@ -316,6 +319,7 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
     default: break
     }
   }
+  projectTeam(sorted, into: &v)
   for id in v.observations.keys { v.observations[id]!.cloudAccepted = v.cloudAccepted.contains(v.observations[id]!.createdEventId) }
   return v
 }
