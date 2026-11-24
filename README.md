@@ -159,6 +159,22 @@ summarises the chat since the last look, every point citing a message (on-device
 related messages only counted); and "Shorten for a phone screen" rewrites a broadcast to 140
 characters, discarded if it adds a number or place name that was not in the original.
 
+**Team accountability** (Team tab). Store-and-forward means Command cannot know who is "online",
+so it shows what it can know: who is in direct radio range now, when each device was last heard
+from (directly or relayed, and through whom), and how old its last position is. Anyone silent past
+a threshold you set (2–30 min, default 15) is flagged overdue: a fixed rule, never AI, shown in red
+on the roster and the map. Phones share their position only if the responder turns sharing on;
+they then check in (`device.checkin`, about 250 bytes signed) at start, every 5 minutes and after
+moving 100 m, and reports and messages count as check-ins too. Check-ins stay on the mesh and
+never reach the cloud. Roll call (`rollcall.requested`, commander only) asks every device to answer;
+phones answer automatically and the roster shows who has not. Responders appear on the map as
+labelled squares that fade with age. In demo runs a phone's position comes from where it sits in
+RadioSim, so dragging a device moves that person on Command's map, and dragging it out of range
+makes it go overdue. The briefing leads with overdue responders: the model gets minutes silent and
+last position in metres (no names), and a fixed line above it names exactly who. Try it without
+phones: `node tools/radiosim/src/field-sim.ts --id fs-1 --photo fixtures/photos/street-flooded.jpg
+--checkin --stay 1800`.
+
 **Look.** All three apps use the Field Ledger theme ([spec](docs/design/ledger-theme.md)): ruled
 lines, square corners, monospace data and one orange accent, in light and dark (following the
 system; Command web also has a header toggle). IBM Plex is bundled with Command web; the phones use
