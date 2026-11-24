@@ -18,7 +18,8 @@ export type EventType =
   | 'task.created'
   | 'task.status'
   | 'message.posted'
-  | 'broadcast.issued';
+  | 'broadcast.issued'
+  | 'device.named';
 
 export interface EventEnvelope {
   schemaVersion: number;

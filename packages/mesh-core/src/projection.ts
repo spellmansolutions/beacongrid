@@ -109,7 +109,20 @@ export interface IncidentView {
   tasks: Map<string, TaskView>;
   messages: Map<string, MessageView>;
   broadcasts: Map<string, BroadcastView>;
+  /** Human-readable names devices gave themselves (device.named); the latest wins. */
+  deviceNames: Map<string, { name: string; at: string }>;
   cloudAcceptedEventIds: Set<string>;
+}
+
+/** A device's display name with its id, or the id alone: "Sam · team B (android-38c6)". */
+export function deviceLabel(view: Pick<IncidentView, 'deviceNames'>, deviceId: string): string {
+  const n = view.deviceNames.get(deviceId)?.name;
+  return n ? `${n} (${deviceId})` : deviceId;
+}
+
+/** Names are short, single-line and trimmed; anything else is ignored. */
+export function cleanDeviceName(v: unknown): string {
+  return typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) : '';
 }
 
 function byTimeThenId(a: EventEnvelope, b: EventEnvelope): number {
@@ -135,6 +148,7 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
     tasks: new Map(),
     messages: new Map(),
     broadcasts: new Map(),
+    deviceNames: new Map(),
     cloudAcceptedEventIds: new Set(),
   };
   const sorted = [...events].sort(byTimeThenId);
@@ -217,6 +231,12 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
             : null,
         at: e.occurredAt,
       });
+    } else if (e.eventType === 'device.named') {
+      // A device names only itself: the name is keyed by the event's author. Sorted by time, so
+      // the latest name wins; an empty name clears it.
+      const name = cleanDeviceName(p.name);
+      if (name) view.deviceNames.set(e.authorDeviceId, { name, at: e.occurredAt });
+      else view.deviceNames.delete(e.authorDeviceId);
     } else if (e.eventType === 'broadcast.issued') {
       const id = str(p.broadcastId);
       const text = str(p.text).slice(0, 280);

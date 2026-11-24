@@ -19,7 +19,7 @@ export { MemoryStore } from './store.ts';
 export type { JournalStore } from './store.ts';
 export { MeshNode } from './node.ts';
 export type { MeshNodeOptions, MeshNodeEvents, PeerInfo } from './node.ts';
-export { projectIncident, deliveryState } from './projection.ts';
+export { projectIncident, deliveryState, deviceLabel, cleanDeviceName } from './projection.ts';
 export type {
   IncidentView,
   ObservationView,

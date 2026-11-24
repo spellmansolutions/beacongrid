@@ -1,5 +1,5 @@
-import type { LogEntry } from '../state/commandNode.ts';
-import { time } from './format.tsx';
+import type { LogEntry } from "../state/commandNode.ts";
+import { time } from "./format.tsx";
 
 export function ActivityLog({ log }: { log: LogEntry[] }) {
   return (

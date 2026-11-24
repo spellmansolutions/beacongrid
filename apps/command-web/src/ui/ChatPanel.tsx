@@ -1,3 +1,4 @@
+import { deviceLabel } from "@beacongrid/mesh-core";
 import type { BroadcastView, MessageView } from "@beacongrid/mesh-core";
 import { useEffect, useState } from "react";
 import type { PreSendResult } from "../ai/fieldChecks.ts";
@@ -95,10 +96,12 @@ function MessageRow({
         {time(m.at)} ·{" "}
         {mine
           ? "THIS STATION"
-          : m.authorLabel
-            ? `${m.authorLabel} (${m.authorDeviceId})`
-            : m.authorDeviceId}{" "}
-        → {m.to ? m.to : "EVERYONE"}
+          : snap.view.deviceNames.has(m.authorDeviceId)
+            ? deviceLabel(snap.view, m.authorDeviceId)
+            : m.authorLabel
+              ? `${m.authorLabel} (${m.authorDeviceId})`
+              : m.authorDeviceId}{" "}
+        → {m.to ? deviceLabel(snap.view, m.to) : "EVERYONE"}
         {m.privacyClass === "person_related" && (
           <span className="badge warn">PERSON · OFF CLOUD</span>
         )}
@@ -254,7 +257,8 @@ function Composer({
     >
       {replyTo && (
         <p className="chat-quote">
-          Replying to {replyTo.authorDeviceId}: {replyTo.text.slice(0, 80)}{" "}
+          Replying to {deviceLabel(snap.view, replyTo.authorDeviceId)}:{" "}
+          {replyTo.text.slice(0, 80)}{" "}
           <button type="button" onClick={clearReply}>
             Cancel reply
           </button>
@@ -266,7 +270,7 @@ function Composer({
           <option value="">Everyone on the incident</option>
           {devices.map((d) => (
             <option key={d} value={d}>
-              {d}
+              {deviceLabel(snap.view, d)}
             </option>
           ))}
         </select>

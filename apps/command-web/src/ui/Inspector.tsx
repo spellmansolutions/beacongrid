@@ -1,3 +1,4 @@
+import { deviceLabel } from "@beacongrid/mesh-core";
 import {
   PHOTO_HOP_BUDGET,
   type ObservationView,
@@ -50,7 +51,7 @@ function Suggestion({ s, snap }: { s: SuggestionView; snap: Snapshot }) {
   const by =
     s.inferredByDeviceId === snap.deviceId
       ? "this station"
-      : s.inferredByDeviceId;
+      : deviceLabel(snap.view, s.inferredByDeviceId);
   return (
     <div className="suggestion">
       <header>
@@ -228,7 +229,7 @@ export function Inspector({
         <dd>
           {obs.authorDeviceId === snap.deviceId
             ? "this station"
-            : obs.authorDeviceId}
+            : deviceLabel(snap.view, obs.authorDeviceId)}
         </dd>
         <dt>Signature</dt>
         <dd>

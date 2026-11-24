@@ -1,3 +1,4 @@
+import { deviceLabel } from "@beacongrid/mesh-core";
 import type { ObservationView } from "@beacongrid/mesh-core";
 import type { Snapshot } from "../state/commandNode.ts";
 import { obsTitle, primarySuggestion, RouteBadge, time } from "./format.tsx";
@@ -73,11 +74,12 @@ export function Queue({
                     <span className="badge sim">
                       {s.inferredByDeviceId === snap.deviceId
                         ? "Tagged here for the author"
-                        : `Tagged by ${s.inferredByDeviceId}`}
+                        : `Tagged by ${deviceLabel(snap.view, s.inferredByDeviceId)}`}
                     </span>
                   )}
                   <small>
-                    {mine ? "here" : o.authorDeviceId} · {time(o.occurredAt)}
+                    {mine ? "here" : deviceLabel(snap.view, o.authorDeviceId)} ·{" "}
+                    {time(o.occurredAt)}
                   </small>
                 </span>
               </button>

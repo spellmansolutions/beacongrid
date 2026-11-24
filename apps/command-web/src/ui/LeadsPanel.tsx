@@ -1,3 +1,4 @@
+import { deviceLabel } from "@beacongrid/mesh-core";
 import type { LeadView } from "@beacongrid/mesh-core";
 import { verificationTask, type Contradiction } from "../ai/contradictions.ts";
 import { useState } from "react";
@@ -96,7 +97,7 @@ function ApproveTask({
           <option value="">Anyone in range</option>
           {options.map((o) => (
             <option key={o} value={o}>
-              {o}
+              {deviceLabel(snap.view, o)}
             </option>
           ))}
         </select>

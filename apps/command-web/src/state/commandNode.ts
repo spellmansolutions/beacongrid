@@ -1,5 +1,6 @@
 import {
   authorKeys,
+  cleanDeviceName,
   keyIdOf,
   MeshNode,
   projectIncident,
@@ -791,6 +792,22 @@ export class CommandNode {
       /* ignore */
     }
     this.set({ commanderName: clean });
+    // Other devices see this station by the commander's name too, a moment after typing stops.
+    if (this.nameTimer) clearTimeout(this.nameTimer);
+    this.nameTimer = setTimeout(() => void this.publishName(), 2000);
+  }
+
+  private nameTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** device.named for this station, only when the name differs from what the journal says. */
+  private async publishName(): Promise<void> {
+    const name = cleanDeviceName(this.snap.commanderName);
+    if (
+      !this.node ||
+      name === (this.snap.view.deviceNames.get(this.snap.deviceId)?.name ?? "")
+    )
+      return;
+    await this.node.append("device.named", { name });
   }
 
   /** Cloud correlation across every general report. Proposals only: a person decides. */

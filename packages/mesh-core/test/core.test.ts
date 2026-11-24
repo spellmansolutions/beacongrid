@@ -8,6 +8,7 @@ import {
   sha256,
   ulid,
   verifyEnvelope,
+  deviceLabel,
 } from '../src/index.ts';
 import type { EventEnvelope } from '../src/index.ts';
 
@@ -171,4 +172,16 @@ test('messages and broadcasts project; a broadcast with no named issuer is ignor
   assert.deepEqual(view.messages.get('m1')!.location, { latE7: 1, lonE7: 2, accuracyM: 10, simulated: true });
   assert.deepEqual([...view.broadcasts.keys()], ['b1']);
   assert.equal(view.broadcasts.get('b1')!.priority, 'urgent');
+});
+
+test('devices name themselves; the latest name wins and an empty name clears it', async () => {
+  const mk = (author: string, name: unknown, minute: number) =>
+    createEnvelope({ incidentId: INCIDENT, authorDeviceId: author, eventType: 'device.named', payload: { name }, now: new Date(Date.UTC(2026, 10, 24, 10, minute)) });
+  const events = [await mk('android-1', '  Sam ·\nteam B  ', 1), await mk('android-1', 'Sam, team B', 2), await mk('ios-1', 'Ana', 1), await mk('ios-1', '', 3), await mk('web-1', 'x'.repeat(60), 1)];
+  const view = projectIncident(events.reverse());
+  assert.equal(view.deviceNames.get('android-1')!.name, 'Sam, team B');
+  assert.equal(view.deviceNames.has('ios-1'), false);
+  assert.equal(view.deviceNames.get('web-1')!.name.length, 40);
+  assert.equal(deviceLabel(view, 'android-1'), 'Sam, team B (android-1)');
+  assert.equal(deviceLabel(view, 'nobody'), 'nobody');
 });
