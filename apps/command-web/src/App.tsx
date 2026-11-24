@@ -28,6 +28,7 @@ function ThemeToggle() {
 }
 import type { CommandNode, Snapshot } from "./state/commandNode.ts";
 import { BroadcastBanner, ChatPanel, unreadCount } from "./ui/ChatPanel.tsx";
+import { TeamPanel, rosterFor, useMinuteClock } from "./ui/TeamPanel.tsx";
 import { ActivityLog } from "./ui/ActivityLog.tsx";
 import { AddReport } from "./ui/AddReport.tsx";
 import { Inspector } from "./ui/Inspector.tsx";
@@ -126,10 +127,28 @@ export function App({ node }: { node: CommandNode }) {
   }, [live, ordered, replay]);
   const [selectedId, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [tab, setTab] = useState<"obs" | "chat" | "leads" | "tasks" | "brief">(
-    "obs",
-  );
+  const [tab, setTab] = useState<
+    "obs" | "chat" | "leads" | "tasks" | "team" | "brief"
+  >("obs");
 
+  const now = useMinuteClock();
+  const roster = rosterFor(snap, now);
+  const overdue = roster.filter((r) => r.state === "overdue").length;
+  const teamMarkers = useMemo(
+    () =>
+      roster
+        .filter((r) => r.member.position)
+        .map((r) => ({
+          id: r.deviceId,
+          label: r.label,
+          lon: r.member.position!.location.lonE7 / 1e7,
+          lat: r.member.position!.location.latE7 / 1e7,
+          overdue: r.state === "overdue",
+          ageMin: r.positionAgeMin ?? 0,
+        })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [snap.view, snap.peers, now, snap.overdueMin],
+  );
   const observations = useMemo(
     () =>
       [...snap.view.observations.values()].sort((a, b) =>
@@ -200,6 +219,7 @@ export function App({ node }: { node: CommandNode }) {
                   `Leads (${snap.view.leads.size + snap.contradictions.length})`,
                 ],
                 ["tasks", `Tasks (${snap.view.tasks.size})`],
+                ["team", `Team${overdue ? ` (${overdue} overdue)` : ""}`],
                 ["brief", "Briefing"],
               ] as const
             ).map(([id, text]) => (
@@ -230,6 +250,7 @@ export function App({ node }: { node: CommandNode }) {
               />
             )}
             {tab === "chat" && <ChatPanel snap={snap} node={node} />}
+            {tab === "team" && <TeamPanel snap={snap} node={node} />}
             {tab === "leads" && (
               <LeadsPanel snap={snap} node={node} onSelect={setSelected} />
             )}
@@ -245,6 +266,7 @@ export function App({ node }: { node: CommandNode }) {
             observations={observations}
             selectedId={selectedId}
             onSelect={setSelected}
+            team={teamMarkers}
           />
         </section>
         <Inspector obs={selected} snap={snap} node={node} />

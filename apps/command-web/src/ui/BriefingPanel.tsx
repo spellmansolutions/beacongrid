@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { rosterFor, useMinuteClock } from "./TeamPanel.tsx";
 import { buildAfterAction } from "../state/afterAction.ts";
 import type { CommandNode, Snapshot } from "../state/commandNode.ts";
 import { RouteBadge, time } from "./format.tsx";
@@ -44,6 +45,7 @@ export function BriefingPanel({
         </small>
       </div>
       <Handover node={node} disabled={st.kind === "working" || !canRun} />
+      <OverdueLine snap={snap} />
       {st.kind === "error" && <p className="flag">{st.message}</p>}
       {!b && st.kind !== "error" && (
         <p className="muted">
@@ -217,5 +219,23 @@ function Handover({
         Write handover
       </button>
     </div>
+  );
+}
+
+/** Not AI: exactly who is overdue, from the roster, above any briefing. */
+function OverdueLine({ snap }: { snap: Snapshot }) {
+  const now = useMinuteClock();
+  const overdue = rosterFor(snap, now).filter((r) => r.state === "overdue");
+  if (!overdue.length) return null;
+  return (
+    <p className="flag" role="alert">
+      Not heard from in {snap.overdueMin}+ min:{" "}
+      {overdue
+        .map(
+          (r) =>
+            `${r.label} (${r.silentMin} min${r.positionAgeMin !== null ? `, last position ${r.positionAgeMin} min old` : ", no position"})`,
+        )
+        .join("; ")}
+    </p>
   );
 }

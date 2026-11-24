@@ -109,9 +109,41 @@ export interface IncidentView {
   tasks: Map<string, TaskView>;
   messages: Map<string, MessageView>;
   broadcasts: Map<string, BroadcastView>;
+  /** Every device heard from (seed authors excluded): last event, last known position. */
+  team: Map<string, TeamMemberView>;
+  rollCalls: Map<string, RollCallView>;
   /** Human-readable names devices gave themselves (device.named); the latest wins. */
   deviceNames: Map<string, { name: string; at: string }>;
   cloudAcceptedEventIds: Set<string>;
+}
+
+export interface TeamMemberView {
+  deviceId: string;
+  /** Latest recordedAt of anything this device authored (its own clock). */
+  lastEventAt: string;
+  /** Latest location it reported, from a check-in, report or message. */
+  position: { location: { latE7: number; lonE7: number; accuracyM: number; simulated: boolean }; at: string; source: 'checkin' | 'report' | 'message' } | null;
+  battery: number | null;
+  /** False once its latest check-in came without a location (sharing switched off). */
+  sharing: boolean;
+}
+
+export interface RollCallView {
+  rollCallId: string;
+  eventId: string;
+  issuedBy: string;
+  at: string;
+  /** deviceId → when it answered (its clock). */
+  answers: Map<string, string>;
+}
+
+type Location = { latE7: number; lonE7: number; accuracyM: number; simulated: boolean };
+
+function locationOf(v: unknown): Location | null {
+  const loc = v as Record<string, unknown> | undefined;
+  return loc && typeof loc.latE7 === 'number' && typeof loc.lonE7 === 'number'
+    ? { latE7: loc.latE7, lonE7: loc.lonE7, accuracyM: typeof loc.accuracyM === 'number' ? loc.accuracyM : 0, simulated: loc.simulated === true }
+    : null;
 }
 
 /** A device's display name with its id, or the id alone: "Sam · team B (android-38c6)". */
@@ -149,6 +181,8 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
     messages: new Map(),
     broadcasts: new Map(),
     deviceNames: new Map(),
+    team: new Map(),
+    rollCalls: new Map(),
     cloudAcceptedEventIds: new Set(),
   };
   const sorted = [...events].sort(byTimeThenId);
@@ -298,6 +332,34 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
       const s = p.status;
       if (task && (s === 'acknowledged' || s === 'in_progress' || s === 'done' || s === 'unable')) task.status = s;
     }
+  }
+
+  // Team accountability: who has been heard from, and where they last said they were. Roll calls
+  // first, so an answer whose author's clock runs behind still counts.
+  for (const e of sorted) {
+    const p = e.payload;
+    if (e.eventType === 'rollcall.requested' && str(p.rollCallId) && str(p.issuedBy) && !view.rollCalls.has(str(p.rollCallId))) {
+      view.rollCalls.set(str(p.rollCallId), { rollCallId: str(p.rollCallId), eventId: e.eventId, issuedBy: str(p.issuedBy).slice(0, 60), at: e.occurredAt, answers: new Map() });
+    }
+  }
+  for (const e of sorted) {
+    if (e.authorDeviceId.startsWith('seed-')) continue;
+    const p = e.payload;
+    let m = view.team.get(e.authorDeviceId);
+    if (!m) view.team.set(e.authorDeviceId, (m = { deviceId: e.authorDeviceId, lastEventAt: e.recordedAt, position: null, battery: null, sharing: true }));
+    if (e.recordedAt > m.lastEventAt) m.lastEventAt = e.recordedAt;
+    const source = e.eventType === 'device.checkin' ? 'checkin' : e.eventType === 'observation.created' ? 'report' : e.eventType === 'message.posted' ? 'message' : null;
+    if (!source) continue;
+    // Person-related reports carry where the person is, not where the responder is.
+    if (source === 'report' && p.privacyClass === 'person_related') continue;
+    const loc = locationOf(p.location);
+    if (source === 'checkin') {
+      m.sharing = !!loc;
+      if (typeof p.battery === 'number' && p.battery >= 0 && p.battery <= 100) m.battery = Math.round(p.battery);
+      const rc = view.rollCalls.get(str(p.rollCallId));
+      if (rc && !rc.answers.has(e.authorDeviceId)) rc.answers.set(e.authorDeviceId, e.occurredAt);
+    }
+    if (loc && (!m.position || e.occurredAt >= m.position.at)) m.position = { location: loc, at: e.occurredAt, source };
   }
 
   for (const obs of view.observations.values()) {

@@ -19,7 +19,9 @@ export type EventType =
   | 'task.status'
   | 'message.posted'
   | 'broadcast.issued'
-  | 'device.named';
+  | 'device.named'
+  | 'device.checkin'
+  | 'rollcall.requested';
 
 export interface EventEnvelope {
   schemaVersion: number;

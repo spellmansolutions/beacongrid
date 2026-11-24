@@ -344,10 +344,11 @@ export async function brief(
   centre: { lat: number; lon: number },
   ctx: RouteContext,
   since?: string,
+  overdue: { minutesSilent: number; lastPositionMetres: string }[] = [],
 ): Promise<BriefingResult> {
   if (!ctx.policy.ai_enabled)
     throw new NoRouteError("AI is switched off by policy");
-  const input = briefingInput(observations, centre, since);
+  const input = briefingInput(observations, centre, since, overdue);
   if (!input.reports.length)
     throw new NoRouteError(
       since

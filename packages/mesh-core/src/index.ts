@@ -15,6 +15,7 @@ export {
   fromBase64Url,
 } from './signing.ts';
 export type { EventSigner, ParsedSignature, Provenance, AuthorKeys } from './signing.ts';
+export { SIM_CENTRE, simLocation, CHECKIN_INTERVAL_MS, CHECKIN_MOVE_M } from './team.ts';
 export { MemoryStore } from './store.ts';
 export type { JournalStore } from './store.ts';
 export { MeshNode } from './node.ts';
@@ -29,5 +30,7 @@ export type {
   TaskView,
   MessageView,
   BroadcastView,
+  TeamMemberView,
+  RollCallView,
   DeliveryState,
 } from './projection.ts';

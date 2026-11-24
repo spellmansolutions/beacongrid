@@ -34,7 +34,9 @@
         "task.status",
         "message.posted",
         "broadcast.issued",
-        "device.named"
+        "device.named",
+        "device.checkin",
+        "rollcall.requested"
       ]
     },
     "authorDeviceId": { "type": "string", "minLength": 1, "maxLength": 64 },

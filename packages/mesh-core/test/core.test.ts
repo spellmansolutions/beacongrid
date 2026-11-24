@@ -185,3 +185,29 @@ test('devices name themselves; the latest name wins and an empty name clears it'
   assert.equal(deviceLabel(view, 'android-1'), 'Sam, team B (android-1)');
   assert.equal(deviceLabel(view, 'nobody'), 'nobody');
 });
+
+test('team roster: last heard, last known position, sharing, battery; roll-call answers', async () => {
+  const t = (m: number) => new Date(Date.UTC(2026, 10, 24, 10, m));
+  const mk = (eventType: EventEnvelope['eventType'], author: string, payload: Record<string, unknown>, m: number) =>
+    createEnvelope({ incidentId: INCIDENT, authorDeviceId: author, eventType, payload, now: t(m) });
+  const loc = (n: number) => ({ latE7: n, lonE7: n, accuracyM: 10, simulated: true });
+  const events = [
+    await mk('observation.created', 'seed-team-a', { observationId: 'o0', location: loc(9) }, 0),
+    await mk('device.checkin', 'android-1', { location: loc(1), battery: 81, reason: 'start' }, 1),
+    await mk('observation.created', 'android-1', { observationId: 'o1', privacyClass: 'general', location: loc(2) }, 3),
+    await mk('observation.created', 'android-1', { observationId: 'o2', privacyClass: 'person_related', location: loc(3) }, 4),
+    await mk('rollcall.requested', 'web-1', { rollCallId: 'rc1', issuedBy: 'Sam' }, 5),
+    await mk('device.checkin', 'ios-1', { reason: 'rollcall', rollCallId: 'rc1' }, 4), // clock behind, still counts
+    await mk('device.checkin', 'android-1', { location: loc(4), reason: 'rollcall', rollCallId: 'rc1', battery: 140 }, 6),
+  ];
+  const view = projectIncident(events.reverse());
+  assert.deepEqual([...view.team.keys()].sort(), ['android-1', 'ios-1', 'web-1']);
+  const a = view.team.get('android-1')!;
+  assert.equal(a.position!.location.latE7, 4);
+  assert.equal(a.position!.source, 'checkin');
+  assert.equal(a.battery, 81, 'out-of-range battery ignored');
+  assert.equal(a.lastEventAt, t(6).toISOString());
+  assert.equal(view.team.get('ios-1')!.sharing, false);
+  assert.equal(view.team.get('ios-1')!.position, null);
+  assert.deepEqual([...view.rollCalls.get('rc1')!.answers.keys()].sort(), ['android-1', 'ios-1']);
+});

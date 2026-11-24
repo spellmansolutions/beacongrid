@@ -245,11 +245,15 @@ test('a new demo run tells every device the run id and restores the starting lay
   assert.equal(snap.incidentId, 'run-abc12345');
   assert.equal(sim.linked('a', 'b'), true, 'back in range, override cleared');
   assert.equal(snap.nodes.find((n) => n.id === 'a')!.internet, true, 'uplink restored to its join state');
-  assert.ok(got.b.some((o) => JSON.stringify(o) === JSON.stringify({ type: 'env', internet: false, incidentId: 'run-abc12345' })));
-  // A device joining later learns the run on join.
-  const late: unknown[] = [];
-  sim.join({ id: 'c' }, (o) => late.push(o));
-  assert.deepEqual(late[0], { type: 'env', internet: false, incidentId: 'run-abc12345' });
+  const bPos = snap.nodes.find((n) => n.id === 'b')!;
+  assert.ok(got.b.some((o) => JSON.stringify(o) === JSON.stringify({ type: 'env', internet: false, incidentId: 'run-abc12345', position: { x: bPos.x, y: bPos.y } })));
+  // Moving a device tells it where it now is (its simulated GPS).
+  assert.ok(got.b.some((o) => JSON.stringify(o) === JSON.stringify({ type: 'env', internet: false, incidentId: null, position: { x: 500, y: 0 } })));
+  // A device joining later learns the run and its position on join.
+  const late: { type: string; incidentId?: string; position?: { x: number; y: number } }[] = [];
+  sim.join({ id: 'c' }, (o) => late.push(o as never));
+  assert.equal(late[0].incidentId, 'run-abc12345');
+  assert.equal(typeof late[0].position?.x, 'number');
 });
 
 test('hop budget: a record crosses five hops, its photo stops after three', async () => {

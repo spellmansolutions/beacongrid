@@ -22,3 +22,8 @@ test('person-related chat messages and their photos stay off the cloud too', asy
   assert.deepEqual([...held.eventIds], [person.eventId]);
   assert.deepEqual([...held.blobHashes], ['sha256:m']);
 });
+
+test('location check-ins stay off the cloud', async () => {
+  const c = await createEnvelope({ incidentId: 'run-x', authorDeviceId: 'a', eventType: 'device.checkin', payload: { location: { latE7: 1, lonE7: 1, accuracyM: 5, simulated: true } } });
+  assert.deepEqual([...heldFromCloud([c]).eventIds], [c.eventId]);
+});

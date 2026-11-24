@@ -25,6 +25,7 @@ import {
   type PreSendResult,
 } from "../ai/fieldChecks.ts";
 import { catchUpInput } from "../ai/chatAi.ts";
+import { teamRows } from "./team.ts";
 import { connectRadioSim } from "@beacongrid/mesh-core/radiosim";
 import {
   brief,
@@ -113,6 +114,10 @@ export interface Snapshot {
   provenance: Map<string, { status: Provenance; keyId?: string }>;
   /** Short id of this station's own signing key, or null when it cannot sign. */
   ownKeyId: string | null;
+  /** Team accountability: when each device was last heard (this session) and through which peer. */
+  heard: Map<string, { at: Date; via: string }>;
+  /** Minutes of silence before a responder is flagged overdue (per browser). */
+  overdueMin: number;
   /** Chat: when this station last caught up, and the latest catch-up summary (shown only). */
   chatReadAt: string;
   catchUp: CatchUpResult | null;
@@ -246,6 +251,8 @@ export class CommandNode {
       ownKeyId: null,
       contradictions: [],
       chatReadAt: "",
+      heard: new Map(),
+      overdueMin: Number(storageGet("beacongrid.overdueMin")) || 15,
       catchUp: null,
       catchUpStatus: { kind: "idle" },
       aiStatus: new Map(),
@@ -355,6 +362,10 @@ export class CommandNode {
     node.on("event", (e, from) => {
       if (from) {
         this.snap.receivedAt.set(e.eventId, new Date());
+        // Last heard, by this station's clock, and which peer handed it over (the author itself when direct).
+        const prev = this.snap.heard.get(e.authorDeviceId);
+        if (!prev || prev.at.getTime() < Date.now() - 1000)
+          this.snap.heard.set(e.authorDeviceId, { at: new Date(), via: from });
         this.log("mesh", `Received ${e.eventType} from ${from}`);
       }
       this.queueRefresh();
@@ -556,6 +567,24 @@ export class CommandNode {
   // ---- authoring ---------------------------------------------------------------
 
   /** A report entered at the staging post itself (also how judges try the app without phones). */
+  // ---- team accountability -----------------------------------------------------
+
+  setOverdueMin(min: number): void {
+    storageSet("beacongrid.overdueMin", String(min));
+    this.set({ overdueMin: min });
+  }
+
+  /** Ask every device to answer; phones reply with a check-in carrying the roll call's id. */
+  async rollCall(): Promise<void> {
+    const issuedBy = this.snap.commanderName.trim();
+    if (!issuedBy) throw new Error("Enter the commander name first");
+    await this.node.append("rollcall.requested", {
+      rollCallId: `rc-${ulid(Date.now()).slice(-10).toLowerCase()}`,
+      issuedBy,
+    });
+    this.log("info", `Roll call by ${issuedBy}`);
+  }
+
   // ---- chat and broadcasts ------------------------------------------------------
 
   private chatReadKey(): string {
@@ -860,6 +889,31 @@ export class CommandNode {
           modelState: this.snap.modelState,
         },
         since,
+        teamRows(this.snap.view, {
+          peers: this.snap.peers,
+          heard: this.snap.heard,
+          now: new Date(),
+          overdueMin: this.snap.overdueMin,
+          stationId: this.snap.deviceId,
+        })
+          .filter((r) => r.state === "overdue")
+          .map((r) => {
+            const loc = r.member.position?.location;
+            const north = loc
+              ? Math.round((loc.latE7 / 1e7 - INCIDENT_CENTRE.lat) * 111_320)
+              : null;
+            const east = loc
+              ? Math.round(
+                  (loc.lonE7 / 1e7 - INCIDENT_CENTRE.lon) *
+                    111_320 *
+                    Math.cos((INCIDENT_CENTRE.lat * Math.PI) / 180),
+                )
+              : null;
+            return {
+              minutesSilent: r.silentMin,
+              lastPositionMetres: loc ? `${east} E, ${north} N` : "unknown",
+            };
+          }),
       );
       this.set({ briefing: r, briefingStatus: { kind: "idle" } });
       this.log(

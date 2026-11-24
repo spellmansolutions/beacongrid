@@ -23,7 +23,7 @@ export type SimOut =
   | { type: 'peer_up'; peerId: string }
   | { type: 'peer_down'; peerId: string }
   | { type: 'frame'; from: string; data: unknown }
-  | { type: 'env'; internet: boolean; incidentId: string | null };
+  | { type: 'env'; internet: boolean; incidentId: string | null; position: { x: number; y: number } };
 
 export type LinkMode = 'auto' | 'up' | 'down';
 
@@ -97,7 +97,7 @@ export class RadioSim {
   }
 
   private sendEnv(n: Entry): void {
-    n.send({ type: 'env', internet: n.info.internet, incidentId: this.incidentId });
+    n.send({ type: 'env', internet: n.info.internet, incidentId: this.incidentId, position: { x: n.info.x, y: n.info.y } });
   }
 
   /**
@@ -128,6 +128,7 @@ export class RadioSim {
     if (!n) return;
     n.info.x = x;
     n.info.y = y;
+    this.sendEnv(n); // the device learns where it now is (its simulated GPS)
     this.recompute();
   }
 

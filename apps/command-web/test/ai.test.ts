@@ -206,3 +206,12 @@ test('briefing text drops field labels the model echoed with no ids after them',
   });
   assert.equal(validateBriefing(raw, new Set(['obs-1'])).briefing!.points[0].text, 'Mudslide blocking the road on Elm.');
 });
+
+test('briefing prompt leads with overdue responders when there are any', async () => {
+  const { briefingInput, briefingPrompt } = await import('../src/ai/briefing.ts');
+  const none = briefingPrompt(briefingInput([], { lat: 37.7749, lon: -122.4194 }));
+  assert.doesNotMatch(none, /Overdue responders/);
+  const some = briefingPrompt(briefingInput([], { lat: 37.7749, lon: -122.4194 }, undefined, [{ minutesSilent: 22, lastPositionMetres: '120 E, 300 N' }]));
+  assert.match(some, /Overdue responders .*"minutesSilent":22.*headline/s);
+  assert.doesNotMatch(some, /android|Sam/, 'no names or ids go to the model');
+});

@@ -2,6 +2,7 @@ import { cssVar, onThemeChange, resolvedTheme } from "./theme.ts";
 import type { ObservationView } from "@beacongrid/mesh-core";
 import {
   Map as MapLibreMap,
+  Marker,
   NavigationControl,
   setWorkerUrl,
   type GeoJSONSource,
@@ -108,15 +109,28 @@ function toGeoJson(observations: ObservationView[]) {
   };
 }
 
+/** A responder's last known position, drawn as a labelled square (reports are circles). */
+export interface TeamMarker {
+  id: string;
+  label: string;
+  lon: number;
+  lat: number;
+  overdue: boolean;
+  ageMin: number;
+}
+
 export function MapView({
   observations,
   selectedId,
   onSelect,
+  team = [],
 }: {
   observations: ObservationView[];
   selectedId: string | null;
   onSelect: (id: string) => void;
+  team?: TeamMarker[];
 }) {
+  const teamMarkers = useRef(new Map<string, Marker>());
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibreMap | null>(null);
   const ready = useRef(false);
@@ -199,6 +213,38 @@ export function MapView({
     );
     m.setFilter("obs-halo", ["==", ["get", "id"], selectedId ?? ""]);
   }, [observations, selectedId]);
+
+  // Team positions as DOM markers: few of them, readable labels, and they need no map glyphs offline.
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    const seen = new Set<string>();
+    for (const t of team) {
+      seen.add(t.id);
+      let mk = teamMarkers.current.get(t.id);
+      if (!mk) {
+        const el = document.createElement("div");
+        mk = new Marker({ element: el, anchor: "left" })
+          .setLngLat([t.lon, t.lat])
+          .addTo(m);
+        teamMarkers.current.set(t.id, mk);
+      }
+      mk.setLngLat([t.lon, t.lat]);
+      const el = mk.getElement();
+      el.className = `team-marker${t.overdue ? " overdue" : ""}${t.ageMin >= 10 ? " stale" : ""}`;
+      el.textContent = `${t.label} · ${t.overdue ? "OVERDUE" : `${t.ageMin} MIN`}`;
+      el.setAttribute(
+        "aria-label",
+        `${t.label}, last position ${t.ageMin} minutes old${t.overdue ? ", overdue" : ""}`,
+      );
+    }
+    for (const [id, mk] of teamMarkers.current) {
+      if (!seen.has(id)) {
+        mk.remove();
+        teamMarkers.current.delete(id);
+      }
+    }
+  }, [team]);
 
   return (
     <>

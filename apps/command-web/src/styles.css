@@ -836,3 +836,18 @@ label.inline { display: inline-flex; gap: 0.4rem; align-items: center; font-weig
 label.inline select { width: auto; }
 .ledger-details { border: 1px solid var(--ink); padding: 0.4rem 0.6rem; }
 .ledger-details summary { cursor: pointer; font-weight: 600; min-height: 2.25rem; display: flex; align-items: center; }
+
+/* ---- team ------------------------------------------------------------------------------------- */
+.team { display: grid; gap: 0.75rem; }
+.team-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.team-list li { display: grid; gap: 0.25rem; padding: 0.55rem 0.2rem; border-bottom: 1px solid var(--border); }
+.team-list li.overdue { box-shadow: inset 0.25rem 0 0 var(--danger); padding-left: 0.6rem; }
+.team-name { font-weight: 600; }
+.team-marker {
+  font-family: var(--mono); font-size: 0.75rem; white-space: nowrap; padding: 0.1rem 0.4rem 0.1rem 0.9rem;
+  background: var(--surface); color: var(--text); border: 1px solid var(--ink); position: relative;
+}
+.team-marker::before { content: ''; position: absolute; left: 0.25rem; top: 50%; width: 0.45rem; height: 0.45rem; margin-top: -0.225rem; background: var(--cloud); }
+.team-marker.stale { opacity: 0.7; }
+.team-marker.overdue { border: 2px solid var(--danger); color: var(--danger); font-weight: 600; opacity: 1; }
+.team-marker.overdue::before { background: var(--danger); }

@@ -11,7 +11,7 @@ export type RadioSimServerMessage =
   | { type: 'peer_up'; peerId: string }
   | { type: 'peer_down'; peerId: string }
   | { type: 'frame'; from: string; data: WireMessage }
-  | { type: 'env'; internet: boolean; incidentId?: string | null };
+  | { type: 'env'; internet: boolean; incidentId?: string | null; position?: { x: number; y: number } };
 
 export interface RadioSimClientOptions {
   /** e.g. ws://localhost:8787 */
@@ -24,7 +24,7 @@ export interface RadioSimClientOptions {
    * RadioSim's simulated uplink switch for this device (real connectivity is separate), and the
    * demo run every device should be working in, when Command has started one.
    */
-  onEnv?: (env: { internet: boolean; incidentId: string | null }) => void;
+  onEnv?: (env: { internet: boolean; incidentId: string | null; position: { x: number; y: number } | null }) => void;
   onStatus?: (status: 'connecting' | 'open' | 'closed') => void;
   reconnectMs?: number;
 }
@@ -78,7 +78,7 @@ export function connectRadioSim(node: MeshNode, opts: RadioSimClientOptions): { 
       } else if (msg.type === 'frame') {
         node.receive(msg.from, msg.data);
       } else if (msg.type === 'env') {
-        opts.onEnv?.({ internet: msg.internet, incidentId: msg.incidentId ?? null });
+        opts.onEnv?.({ internet: msg.internet, incidentId: msg.incidentId ?? null, position: msg.position ?? null });
       }
     };
     socket.onclose = () => {
