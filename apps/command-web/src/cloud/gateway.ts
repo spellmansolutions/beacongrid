@@ -87,7 +87,6 @@ export class Gateway {
   private running = false;
   private again = false;
   private missingBlobs = new Set<string>();
-  private failedBlobs = new Set<string>();
 
   constructor(deps: GatewayDeps) {
     this.deps = deps;
@@ -258,7 +257,6 @@ export class Gateway {
         .filter((h) => !held.blobHashes.has(h)),
     );
     for (const hash of hashes) {
-      if (this.failedBlobs.has(hash)) continue;
       const blob = await store.getBlob(hash);
       if (!blob) continue; // still crossing the mesh; the record goes up without it
       const ref = doc(db, `incidents/${incidentId}/blobs/${hexOf(hash)}`);
@@ -273,7 +271,7 @@ export class Gateway {
           uploadedAt: serverTimestamp(),
         });
       } catch (err) {
-        this.failedBlobs.add(hash);
+        // Transient failures retry on the next sync pass.
         this.deps.log(
           "warn",
           `Photo ${hash.slice(7, 15)} not uploaded: ${(err as Error).message}`,
@@ -292,8 +290,7 @@ export class Gateway {
         this.cloudIds.add(e.eventId);
         if (e.eventType !== "sync.cloud_accepted") accepted.push(e.eventId);
       } catch (err) {
-        // Already there (uploaded by another gateway a moment ago) or not ours to upload.
-        this.cloudIds.add(e.eventId);
+        // Do not mark as uploaded: a transient failure must retry on the next pass.
         this.deps.log(
           "warn",
           `Event ${e.eventType} ${e.eventId.slice(-6)} not uploaded: ${(err as Error).message}`,

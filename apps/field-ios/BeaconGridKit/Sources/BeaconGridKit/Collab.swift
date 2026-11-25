@@ -102,6 +102,8 @@ public struct PlaceView: Sendable, Equatable, Identifiable {
   public var text: String
   public var location: MessageLocation
   public var at: String
+  /// "general" | "person_related"
+  public var privacyClass: String
   public var retired: Retired?
 }
 
@@ -137,20 +139,34 @@ func projectCommentsAndPlaces(_ sorted: [EventEnvelope], into v: inout IncidentV
       v.places[id] = PlaceView(
         placeId: id, eventId: e.eventId, authorDeviceId: e.authorDeviceId, kind: PlaceKind(rawValue: p["kind"]?.string ?? "") ?? .info,
         priority: PlacePriority(rawValue: p["priority"]?.string ?? "") ?? .normal, title: title,
-        text: String((p["text"]?.string ?? "").prefix(280)), location: loc, at: e.occurredAt, retired: nil)
+        text: String((p["text"]?.string ?? "").prefix(280)), location: loc, at: e.occurredAt,
+        privacyClass: p["privacyClass"]?.string == "person_related" ? "person_related" : "general", retired: nil)
     }
   }
   // A retirement needs a named person, or the pin's author.
   for e in sorted where e.eventType == "place.retired" {
     guard let id = e.payload["placeId"]?.string, let place = v.places[id], place.retired == nil else { continue }
-    let by = String((e.payload["by"]?.string ?? "").prefix(60))
+    let by = String((e.payload["by"]?.string ?? "").replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
     guard !by.isEmpty || e.authorDeviceId == place.authorDeviceId else { continue }
     v.places[id]!.retired = .init(
       by: by.isEmpty ? "its author" : by, deviceId: e.authorDeviceId, at: e.occurredAt, note: String((e.payload["note"]?.string ?? "").prefix(140)))
   }
-  // Report-backs: link each follow-up to the report it follows.
+  // Report-backs: link each follow-up to the report it follows. Skip self-links and cycles.
+  func createsCycle(from: String, to: String) -> Bool {
+    var cur: String? = to
+    var seen = Set<String>()
+    while let id = cur {
+      if id == from || seen.contains(id) { return true }
+      seen.insert(id)
+      cur = v.observations[id]?.followsUp
+    }
+    return false
+  }
   for o in v.observations.values.sorted(by: { ($0.occurredAt, $0.observationId) < ($1.occurredAt, $1.observationId) }) {
-    if let f = o.followsUp, v.observations[f] != nil { v.observations[f]!.followUpIds.append(o.observationId) }
+    if let f = o.followsUp, f != o.observationId, v.observations[f] != nil, !createsCycle(from: o.observationId, to: f) {
+      v.observations[f]!.followUpIds.append(o.observationId)
+    }
   }
 }
 

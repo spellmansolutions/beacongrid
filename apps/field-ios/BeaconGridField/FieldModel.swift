@@ -890,7 +890,7 @@ final class FieldModel {
 
   /// Pin a note at this phone's position. False when the position is not known.
   @discardableResult
-  func pinPlace(kind: PlaceKind, priority: PlacePriority, title: String, text: String) async -> Bool {
+  func pinPlace(kind: PlaceKind, priority: PlacePriority, title: String, text: String, personRelated: Bool = false) async -> Bool {
     let t = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
     guard let loc = currentLocation, !t.isEmpty, node != nil else { return false }
     do {
@@ -899,7 +899,8 @@ final class FieldModel {
         [
           "placeId": .string("plc-" + String(ulid().suffix(10)).lowercased()), "kind": .string(kind.rawValue),
           "priority": .string(priority.rawValue), "title": .string(t),
-          "text": .string(String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(280))), "location": loc.json,
+          "text": .string(String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(280))),
+          "privacyClass": .string(personRelated ? "person_related" : "general"), "location": loc.json,
         ])
       say("Note pinned here: \(t)")
       await refresh()

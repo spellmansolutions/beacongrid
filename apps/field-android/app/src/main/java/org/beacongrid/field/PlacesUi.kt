@@ -140,6 +140,7 @@ private fun PlaceCard(vm: FieldViewModel, s: UiState, hit: PlaceHit, now: Instan
         else -> LedgerBadge("Normal", l.muted)
       }
       LedgerBadge(placeKindLabel(p.kind), l.ink)
+      if (p.privacyClass == "person_related") LedgerBadge("Person · off cloud", l.ink)
       if (retired != null) LedgerBadge("No longer valid", l.muted)
     }
     Text(p.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
@@ -165,13 +166,14 @@ private fun PinPlaceForm(vm: FieldViewModel, s: UiState, onDone: () -> Unit) {
   var priority by rememberSaveable { mutableStateOf("normal") }
   var title by rememberSaveable { mutableStateOf("") }
   var text by rememberSaveable { mutableStateOf("") }
+  var person by rememberSaveable { mutableStateOf(false) }
   val located = s.simPosition != null
   LedgerCard(
     header = "Pin a note here",
     headerIsHeading = true,
     actions = listOf(
       LedgerAction("Pin note", primary = true, enabled = located && title.isNotBlank()) {
-        vm.pinPlace(kind, priority, title, text)
+        vm.pinPlace(kind, priority, title, text, person)
         onDone()
       },
       LedgerAction("Cancel", onClick = onDone),
@@ -203,6 +205,10 @@ private fun PinPlaceForm(vm: FieldViewModel, s: UiState, onDone: () -> Unit) {
       supportingText = { Text("${text.length} / $MAX_PLACE_TEXT", style = MonoLabel) },
       colors = ledgerFieldColors(),
     )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Checkbox(person, { person = it })
+      Text("About a person (stays on this phone)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+    }
     Text("Everyone on the mesh sees it, at your current position (simulated).", style = MaterialTheme.typography.bodySmall, color = l.muted)
   }
 }

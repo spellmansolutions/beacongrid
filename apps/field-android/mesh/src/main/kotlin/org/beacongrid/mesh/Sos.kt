@@ -56,7 +56,7 @@ internal fun projectSos(sorted: List<EventEnvelope>): Map<String, SosView> {
     val p = e.payload
     val id = p["sosId"]?.string ?: continue
     val s = sos[id] ?: continue
-    val by = (p["by"]?.string ?: "").take(60)
+    val by = (p["by"]?.string ?: "").replace(Regex("\\s+"), " ").trim().take(60)
     if (e.eventType == "sos.acknowledged" && by.isNotEmpty() && s.acks.none { it.deviceId == e.authorDeviceId }) {
       sos[id] = s.copy(acks = s.acks + SosAck(by, e.authorDeviceId, e.occurredAt))
     } else if (e.eventType == "sos.resolved" && s.resolved == null && (e.authorDeviceId == s.deviceId || by.isNotEmpty())) {

@@ -193,15 +193,18 @@ data class UiState(
   val commentCheck: CommentCheckState? = null,
   /** Set when a comment's review sends the responder back to its thread (Edit). */
   val commentRestore: CommentDraft? = null,
-  /** The Places filters (saved on the phone); [PlaceFilter.from] is always null here. */
-  val placeFilter: PlaceFilter = PlaceFilter(maxDistanceM = 1000),
+  /** The Places filters (saved on the phone); [PlaceFilter.from] is always null here. Default: any distance (matches iOS). */
+  val placeFilter: PlaceFilter = PlaceFilter(),
 ) {
   /** This phone's position as a (simulated) location, once RadioSim has sent one. */
   val here: MessageLocation? get() = simPosition?.let { simLocation(it.first, it.second) }
   /** Place notes through the saved filters, from this phone's position. */
   val places: List<PlaceHit> get() = filterPlaces(view.places.values, placeFilter.copy(from = here))
-  /** Active urgent notes within 500 m (every active urgent note while the position is unknown). */
-  val urgentPlacesNear: Int get() = filterPlaces(view.places.values, PlaceFilter(priorities = setOf("urgent"), maxDistanceM = 500, from = here)).size
+  /** Active urgent notes within 500 m; 0 while the position is unknown (matches iOS). */
+  val urgentPlacesNear: Int get() {
+    val from = here ?: return 0
+    return filterPlaces(view.places.values, PlaceFilter(priorities = setOf("urgent"), maxDistanceM = 500, from = from)).size
+  }
   fun comments(targetType: String, targetId: String): List<CommentView> = view.comments[commentKey(targetType, targetId)] ?: emptyList()
 
   /** This phone's own call for help, while it is active. */
@@ -282,7 +285,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   private fun loadPlaceFilter(): PlaceFilter {
     fun set(key: String, allowed: List<String>) =
       (prefs.getString(key, null) ?: "").split(',').filter { it in allowed }.toSet()
-    val d = prefs.getInt("places.maxDistanceM", 1000)
+    val d = prefs.getInt("places.maxDistanceM", 0)
     return PlaceFilter(
       priorities = set("places.priorities", PLACE_PRIORITIES),
       kinds = set("places.kinds", PLACE_KINDS),
@@ -491,10 +494,10 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
    * Report back on a task: a follow-up report (through the same pre-send check as any report),
    * then task.status with the outcome. "unreachable" marks the task unable; the rest mark it done.
    */
-  fun reportBack(task: FieldTask, outcome: String, note: String, photo: ByteArray?) {
+  fun reportBack(task: FieldTask, outcome: String, note: String, photo: ByteArray?, personRelated: Boolean = false) {
     if (outcome !in TASK_OUTCOMES) return
     val rb = ReportBack(task.taskId, outcome, note.trim().take(280), task.observationIds.firstOrNull(), task.observationIds)
-    saveReport(rb.note, false, photo, reportBack = rb)
+    saveReport(rb.note, personRelated, photo, reportBack = rb)
   }
 
   fun reportBackRestored() = _state.update { it.copy(reportBackRestore = null) }
@@ -778,7 +781,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   /** Pin a note where this phone stands (its RadioSim position). Does nothing without a position. */
-  fun pinPlace(kind: String, priority: String, title: String, text: String) {
+  fun pinPlace(kind: String, priority: String, title: String, text: String, personRelated: Boolean = false) {
     val pos = _state.value.simPosition ?: return
     val t = title.trim().take(MAX_PLACE_TITLE)
     if (t.isEmpty() || kind !in PLACE_KINDS || priority !in PLACE_PRIORITIES) return
@@ -790,6 +793,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
         "priority" to Json.of(priority),
         "title" to Json.of(t),
         "text" to Json.of(text.trim().take(MAX_PLACE_TEXT)),
+        "privacyClass" to Json.of(if (personRelated) "person_related" else "general"),
         "location" to simLocation(pos.first, pos.second).toJson(),
       )
       if (deviceName.isNotEmpty()) payload["by"] = Json.of(deviceName.take(60))

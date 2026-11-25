@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { BroadcastView, MessageView } from '@beacongrid/mesh-core';
-import { catchUpInput, catchUpPrompt, validateCatchUp, validateShortened } from '../src/ai/chatAi.ts';
+import { catchUpInput, catchUpPrompt, threadInput, threadPrompt, validateCatchUp, validateShortened } from '../src/ai/chatAi.ts';
 
 const NOW = new Date('2026-11-24T12:00:00.000Z');
 const at = (min: number) => new Date(NOW.getTime() - min * 60_000).toISOString();
@@ -53,6 +53,20 @@ test('catch-up keeps only points citing a real item', () => {
   const ok = validateCatchUp(JSON.stringify({ points: [{ text: 'Chainsaw needed on the north road', item: 2 }, { text: 'x', item: 9 }], needsReply: 'Chainsaw request' }), 2);
   assert.deepEqual(ok, { points: [{ text: 'Chainsaw needed on the north road', item: 2 }], needsReply: 'Chainsaw request' });
   assert.equal(validateCatchUp('nope', 2), null);
+});
+
+test('thread summary never embeds a person-related subject the caller forgot to redact', () => {
+  const input = threadInput(
+    [
+      { commentId: 'c1', authorDeviceId: 'a', authorLabel: 'A', text: 'Still there', privacyClass: 'general', at: at(10) },
+      { commentId: 'c2', authorDeviceId: 'b', authorLabel: 'B', text: 'Going now', privacyClass: 'general', at: at(5) },
+    ],
+    NOW,
+  );
+  const safe = threadPrompt('a person-related report', input);
+  assert.match(safe, /person-related report/);
+  assert.doesNotMatch(safe, /Mrs X needs insulin|415.?555/);
+  assert.equal(input.items.length, 2);
 });
 
 test('a shortened broadcast may not add numbers or place names', () => {

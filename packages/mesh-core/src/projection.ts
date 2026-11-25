@@ -120,6 +120,7 @@ export interface PlaceView {
   text: string;
   location: Location;
   at: string;
+  privacyClass: 'general' | 'person_related';
   retired: { by: string; deviceId: string; at: string; note: string } | null;
 }
 
@@ -267,7 +268,7 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
     if (e.eventType === 'observation.created') {
       const id = str(p.observationId);
       if (!id || view.observations.has(id)) continue;
-      const loc = p.location as ObservationView['location'] | undefined;
+      const followsUp = str(p.followsUp);
       view.observations.set(id, {
         observationId: id,
         createdEventId: e.eventId,
@@ -276,14 +277,15 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
         recordedAt: e.recordedAt,
         kind: p.kind === 'photo' ? 'photo' : 'note',
         humanStatement: str(p.humanStatement),
-        location: loc && typeof loc.latE7 === 'number' ? loc : null,
+        location: locationOf(p.location),
         privacyClass: p.privacyClass === 'person_related' ? 'person_related' : 'general',
         evidenceHashes: strArr(p.evidenceHashes),
         suggestions: [],
         confirmed: null,
         aiDisagreement: false,
         cloudAccepted: false,
-        followsUp: str(p.followsUp) || null,
+        // A report cannot follow itself up.
+        followsUp: followsUp && followsUp !== id ? followsUp : null,
         taskId: str(p.taskId) || null,
         followUpIds: [],
       });
@@ -419,6 +421,9 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
             byDeviceId: e.authorDeviceId,
             at: e.occurredAt,
           };
+        } else if (s !== 'done' && s !== 'unable') {
+          // Reopening clears a prior report-back; outcome only applies while done/unable.
+          task.outcome = null;
         }
       }
     }
@@ -475,6 +480,7 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
         text: str(p.text).slice(0, 280),
         location: loc,
         at: e.occurredAt,
+        privacyClass: p.privacyClass === 'person_related' ? 'person_related' : 'general',
         retired: null,
       });
     }
@@ -482,14 +488,35 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
   for (const e of sorted) {
     if (e.eventType !== 'place.retired') continue;
     const place = view.places.get(str(e.payload.placeId));
-    const by = str(e.payload.by).slice(0, 60);
+    const by = str(e.payload.by).replace(/\s+/g, ' ').trim().slice(0, 60);
     if (place && !place.retired && (by || e.authorDeviceId === place.authorDeviceId)) {
       place.retired = { by: by || 'its author', deviceId: e.authorDeviceId, at: e.occurredAt, note: str(e.payload.note).slice(0, 140) };
     }
   }
-  // Report-backs: link each follow-up to the report it follows.
-  for (const o of [...view.observations.values()].sort((a, b) => (a.occurredAt < b.occurredAt ? -1 : 1))) {
-    if (o.followsUp) view.observations.get(o.followsUp)?.followUpIds.push(o.observationId);
+  // Report-backs: link each follow-up to the report it follows (time, then id for a stable order).
+  // Skip self-links and cycles (A follows B follows A) so followUpIds stay a DAG.
+  const followUpCreatesCycle = (from: string, to: string): boolean => {
+    let cur: string | null = to;
+    const seen = new Set<string>();
+    while (cur) {
+      if (cur === from) return true;
+      if (seen.has(cur)) return true;
+      seen.add(cur);
+      cur = view.observations.get(cur)?.followsUp ?? null;
+    }
+    return false;
+  };
+  for (const o of [...view.observations.values()].sort((a, b) =>
+    a.occurredAt < b.occurredAt ? -1 : a.occurredAt > b.occurredAt ? 1 : a.observationId < b.observationId ? -1 : a.observationId > b.observationId ? 1 : 0,
+  )) {
+    if (
+      o.followsUp &&
+      o.followsUp !== o.observationId &&
+      view.observations.has(o.followsUp) &&
+      !followUpCreatesCycle(o.observationId, o.followsUp)
+    ) {
+      view.observations.get(o.followsUp)!.followUpIds.push(o.observationId);
+    }
   }
 
   // Calls for help. A resolution counts from the caller, or from anyone who names themselves.
@@ -516,7 +543,7 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
     const p = e.payload;
     const s = view.sos.get(str(p.sosId));
     if (!s) continue;
-    const by = str(p.by).slice(0, 60);
+    const by = str(p.by).replace(/\s+/g, ' ').trim().slice(0, 60);
     if (e.eventType === 'sos.acknowledged' && by && !s.acks.some((a) => a.deviceId === e.authorDeviceId)) {
       s.acks.push({ by, deviceId: e.authorDeviceId, at: e.occurredAt });
     } else if (e.eventType === 'sos.resolved' && !s.resolved && (e.authorDeviceId === s.deviceId || by)) {

@@ -86,7 +86,8 @@ export function TasksPanel({
                 node={node}
                 targetType="task"
                 targetId={t.taskId}
-                subject={t.description}
+                // Never send the task text to cloud AI — it may name a person.
+                subject={`task (${t.kind.replace(/_/g, " ")})`}
               />
             </details>
           </li>

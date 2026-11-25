@@ -10,7 +10,10 @@ test('the gateway holds back person-related reports, everything about them and t
   const general = await mk('observation.created', { observationId: 'obs-g', privacyClass: 'general', kind: 'photo', humanStatement: 'y', evidenceHashes: ['sha256:g'] });
   const task = await mk('task.created', { taskId: 't', observationIds: ['obs-p', 'obs-g'], approvedBy: 'S', description: 'd' });
   const held = heldFromCloud([person, tag, general, task]);
-  assert.deepEqual([...held.eventIds].sort(), [person.eventId, tag.eventId].sort());
+  assert.deepEqual(
+    [...held.eventIds].sort(),
+    [person.eventId, tag.eventId, task.eventId].sort(),
+  );
   assert.deepEqual([...held.blobHashes], ['sha256:p']);
 });
 
@@ -36,4 +39,48 @@ test('comments on a person-related report, or marked person-related, stay off th
   const plain = await mk('comment.added', { commentId: 'c3', target: { type: 'task', id: 't' }, text: 'z' });
   const held = heldFromCloud([person, onPerson, marked, plain]).eventIds;
   assert.ok(held.has(onPerson.eventId) && held.has(marked.eventId) && !held.has(plain.eventId));
+});
+
+test('SOS events and person-related place pins stay off the cloud', async () => {
+  const mk = (eventType: EventType, payload: Record<string, unknown>) =>
+    createEnvelope({ incidentId: 'run-x', authorDeviceId: 'a', eventType, payload });
+  const loc = { latE7: 1, lonE7: 2, accuracyM: 5, simulated: true };
+  const raised = await mk('sos.raised', { sosId: 's1', location: loc });
+  const ack = await mk('sos.acknowledged', { sosId: 's1', by: 'Sam' });
+  const pin = await mk('place.pinned', {
+    placeId: 'p1',
+    title: 'Mrs X',
+    privacyClass: 'person_related',
+    location: loc,
+    kind: 'info',
+  });
+  const generalPin = await mk('place.pinned', {
+    placeId: 'p2',
+    title: 'Water',
+    privacyClass: 'general',
+    location: loc,
+    kind: 'resource',
+  });
+  const held = heldFromCloud([raised, ack, pin, generalPin]).eventIds;
+  assert.ok(held.has(raised.eventId) && held.has(ack.eventId) && held.has(pin.eventId));
+  assert.ok(!held.has(generalPin.eventId));
+});
+
+test('task.status and general follow-ups of a person-related report stay off the cloud', async () => {
+  const mk = (eventType: EventType, payload: Record<string, unknown>) =>
+    createEnvelope({ incidentId: 'run-x', authorDeviceId: 'a', eventType, payload });
+  const person = await mk('observation.created', { observationId: 'op', privacyClass: 'person_related' });
+  const task = await mk('task.created', { taskId: 't', observationIds: ['op'], approvedBy: 'Sam', description: 'd' });
+  const status = await mk('task.status', { taskId: 't', status: 'done', outcome: 'cleared', note: 'ok' });
+  const followUp = await mk('observation.created', {
+    observationId: 'ofu',
+    privacyClass: 'general',
+    followsUp: 'op',
+    humanStatement: 'found them',
+    evidenceHashes: ['sha256:fu'],
+  });
+  const held = heldFromCloud([person, task, status, followUp]);
+  assert.ok(held.eventIds.has(status.eventId));
+  assert.ok(held.eventIds.has(followUp.eventId));
+  assert.ok(held.blobHashes.has('sha256:fu'));
 });

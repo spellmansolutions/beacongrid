@@ -39,6 +39,6 @@ export function filterPlaces(places: Iterable<PlaceView>, f: PlaceFilter = {}): 
       Number(!!a.place.retired) - Number(!!b.place.retired) ||
       RANK[a.place.priority] - RANK[b.place.priority] ||
       (a.distanceM ?? Infinity) - (b.distanceM ?? Infinity) ||
-      (a.place.at < b.place.at ? 1 : -1),
+      (a.place.at < b.place.at ? 1 : a.place.at > b.place.at ? -1 : a.place.placeId < b.place.placeId ? -1 : a.place.placeId > b.place.placeId ? 1 : 0),
   );
 }

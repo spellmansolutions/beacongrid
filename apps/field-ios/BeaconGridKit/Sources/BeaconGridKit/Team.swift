@@ -38,9 +38,10 @@ public func simLocation(_ x: Double, _ y: Double, accuracyM: Double = 10) -> Mes
 extension MessageLocation {
   /// As carried in event payloads: `{latE7, lonE7, accuracyM, simulated}`.
   public var json: JSONValue {
+    // accuracyM must be an integer: canonical JSON (and createEnvelope) rejects non-integers.
     [
       "latE7": .int(latE7), "lonE7": .int(lonE7),
-      "accuracyM": accuracyM.rounded() == accuracyM ? .int(Int64(accuracyM)) : .double(accuracyM),
+      "accuracyM": .int(Int64(accuracyM.rounded())),
       "simulated": .bool(simulated),
     ]
   }

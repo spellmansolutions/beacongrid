@@ -30,6 +30,7 @@ export function AddReport({
   const dlg = useRef<HTMLDialogElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [note, setNote] = useState("");
+  const [personRelated, setPersonRelated] = useState(false);
   const [stage, setStage] = useState<Stage>({ kind: "form" });
   const [error, setError] = useState("");
   // A skipped check finishes in the background; its answer is ignored.
@@ -46,6 +47,7 @@ export function AddReport({
     run.current++;
     setFile(null);
     setNote("");
+    setPersonRelated(false);
     setStage({ kind: "form" });
     setError("");
   };
@@ -53,10 +55,19 @@ export function AddReport({
     reset();
     onClose();
   };
-  const save = async (draft: ReportDraft, text: string, withPhoto: boolean) => {
+  const save = async (
+    draft: ReportDraft,
+    text: string,
+    withPhoto: boolean,
+    aboutPerson: boolean,
+  ) => {
     setStage({ kind: "saving" });
     try {
-      await node.saveDraft(draft, { note: text, withPhoto });
+      await node.saveDraft(draft, {
+        note: text,
+        withPhoto,
+        personRelated: aboutPerson,
+      });
       close();
     } catch (err) {
       setError(String((err as Error).message ?? err));
@@ -84,7 +95,7 @@ export function AddReport({
                 check.photoProblem === "none" &&
                 !check.sameAs
               )
-                await save(draft, draft.note, true);
+                await save(draft, draft.note, true, personRelated);
               else setStage({ kind: "review", draft, check });
             } catch (err) {
               if (run.current !== id) return;
@@ -130,6 +141,16 @@ export function AddReport({
               placeholder="e.g. Road blocked by a fallen tree"
             />
           </label>
+          <label
+            style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}
+          >
+            <input
+              type="checkbox"
+              checked={personRelated}
+              onChange={(e) => setPersonRelated(e.target.checked)}
+            />
+            About a person (stays on the mesh, never the cloud)
+          </label>
           {error && <p className="flag">{error}</p>}
           <div className="actions">
             <button
@@ -156,7 +177,7 @@ export function AddReport({
             <button
               onClick={() => {
                 run.current++;
-                void save(stage.draft, stage.draft.note, true);
+                void save(stage.draft, stage.draft.note, true, personRelated);
               }}
             >
               Skip the check and save
@@ -167,6 +188,7 @@ export function AddReport({
         <Review
           stage={stage}
           error={error}
+          personRelated={personRelated || !!stage.check.personal}
           onSave={save}
           onEdit={() => setStage({ kind: "form" })}
           onNewPhoto={() => {
@@ -183,6 +205,7 @@ export function AddReport({
 function Review({
   stage,
   error,
+  personRelated: initialPerson,
   onSave,
   onEdit,
   onNewPhoto,
@@ -190,10 +213,12 @@ function Review({
 }: {
   stage: Extract<Stage, { kind: "review" }>;
   error: string;
+  personRelated: boolean;
   onSave: (
     draft: ReportDraft,
     note: string,
     withPhoto: boolean,
+    personRelated: boolean,
   ) => Promise<void>;
   onEdit: () => void;
   onNewPhoto: () => void;
@@ -202,6 +227,7 @@ function Review({
   const { draft, check } = stage;
   const [text, setText] = useState(draft.note);
   const [withPhoto, setWithPhoto] = useState(true);
+  const [personRelated, setPersonRelated] = useState(initialPerson);
   return (
     <div className="form-grid">
       <h2 id="add-h">Before you send</h2>
@@ -229,7 +255,10 @@ function Review({
             </button>
             <button
               aria-pressed={text === draft.note}
-              onClick={() => setText(draft.note)}
+              onClick={() => {
+                setText(draft.note);
+                setPersonRelated(true);
+              }}
             >
               Keep my wording
             </button>
@@ -265,10 +294,18 @@ function Review({
           </label>
         </section>
       )}
+      <label style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+        <input
+          type="checkbox"
+          checked={personRelated}
+          onChange={(e) => setPersonRelated(e.target.checked)}
+        />
+        About a person (stays on the mesh, never the cloud)
+      </label>
       <div className="actions">
         <button
           className="primary"
-          onClick={() => void onSave(draft, text, withPhoto)}
+          onClick={() => void onSave(draft, text, withPhoto, personRelated)}
         >
           {withPhoto ? "Send" : "Send the note only"}
         </button>

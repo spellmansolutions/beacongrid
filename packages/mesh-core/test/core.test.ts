@@ -282,6 +282,25 @@ test('comments, task kinds and report-backs, follow-up links', async () => {
   assert.deepEqual(view.comments.get('observation:o1')!.map((c) => c.commentId), ['c1']);
 });
 
+test('reopening a task clears its report-back; a report cannot follow itself up; partial locations are dropped', async () => {
+  const t = (m: number) => new Date(Date.UTC(2026, 10, 24, 10, m));
+  const mk = (eventType: EventEnvelope['eventType'], author: string, payload: Record<string, unknown>, m: number) =>
+    createEnvelope({ incidentId: INCIDENT, authorDeviceId: author, eventType, payload, now: t(m) });
+  const events = [
+    await mk('observation.created', 'a', { observationId: 'o1', humanStatement: 'x', location: { latE7: 1 } }, 1),
+    await mk('observation.created', 'a', { observationId: 'self', humanStatement: 'loop', followsUp: 'self' }, 2),
+    await mk('task.created', 'web', { taskId: 't1', description: 'Check', observationIds: ['o1'], approvedBy: 'Sam' }, 3),
+    await mk('task.status', 'b', { taskId: 't1', status: 'done', outcome: 'cleared', note: 'ok' }, 4),
+    await mk('task.status', 'b', { taskId: 't1', status: 'in_progress' }, 5),
+  ];
+  const view = projectIncident(events);
+  assert.equal(view.observations.get('o1')!.location, null);
+  assert.equal(view.observations.get('self')!.followsUp, null);
+  assert.deepEqual(view.observations.get('self')!.followUpIds, []);
+  assert.equal(view.tasks.get('t1')!.status, 'in_progress');
+  assert.equal(view.tasks.get('t1')!.outcome, null);
+});
+
 test('place notes: pinned, retired only by a named person or the author; filtered by priority, distance and kind', async () => {
   const { filterPlaces, simLocation } = await import('../src/index.ts');
   const t = (m: number) => new Date(Date.UTC(2026, 10, 24, 10, m));

@@ -59,7 +59,8 @@ func projectSos(_ sorted: [EventEnvelope], into v: inout IncidentView) {
   for e in sorted where e.eventType == "sos.acknowledged" || e.eventType == "sos.resolved" {
     let p = e.payload
     guard let id = p["sosId"]?.string, var s = v.sos[id] else { continue }
-    let by = String((p["by"]?.string ?? "").prefix(60))
+    let by = String((p["by"]?.string ?? "").replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
     if e.eventType == "sos.acknowledged" {
       if !by.isEmpty && !s.acks.contains(where: { $0.deviceId == e.authorDeviceId }) {
         s.acks.append(.init(by: by, deviceId: e.authorDeviceId, at: e.occurredAt))

@@ -123,6 +123,7 @@ function PinForm({
   const [priority, setPriority] = useState<PlacePriority>("high");
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
+  const [personRelated, setPersonRelated] = useState(false);
   const [error, setError] = useState("");
   return (
     <form
@@ -138,9 +139,11 @@ function PinForm({
             text,
             lon: pinAt.lon,
             lat: pinAt.lat,
+            personRelated,
           });
           setTitle("");
           setText("");
+          setPersonRelated(false);
           done();
         } catch (err) {
           setError(String((err as Error).message));
@@ -194,6 +197,14 @@ function PinForm({
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
+      </label>
+      <label style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+        <input
+          type="checkbox"
+          checked={personRelated}
+          onChange={(e) => setPersonRelated(e.target.checked)}
+        />
+        About a person (stays on the mesh, never the cloud)
       </label>
       <div className="actions" style={{ marginTop: 0 }}>
         <button type="button" onClick={startPinning}>
@@ -265,6 +276,9 @@ export function PlacesPanel({
               >
                 {p.priority}
               </span>
+              {p.privacyClass === "person_related" && (
+                <span className="badge warn">PERSON · OFF CLOUD</span>
+              )}
               <span>{label(p.kind).toUpperCase()}</span>
               <span>
                 ·{" "}
@@ -314,7 +328,12 @@ export function PlacesPanel({
                 node={node}
                 targetType="place"
                 targetId={p.placeId}
-                subject={`${label(p.kind)}: ${p.title}`}
+                // Title/text can name a person; keep the AI subject generic.
+                subject={
+                  p.privacyClass === "person_related"
+                    ? "a person-related place note"
+                    : `place note (${label(p.kind)})`
+                }
               />
             )}
           </li>

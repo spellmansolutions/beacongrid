@@ -22,8 +22,10 @@ data class AiOutput(
   companion object {
     fun fromJson(j: Json?): AiOutput? {
       val o = j?.obj ?: return null
+      // Match mesh-core: suggestions without a tags array are ignored.
+      val tags = o["tags"]?.stringList ?: return null
       return AiOutput(
-        o["category"]?.string ?: return null, o["tags"]?.stringList ?: emptyList(), o["accessState"]?.string ?: "unknown",
+        o["category"]?.string ?: return null, tags, o["accessState"]?.string ?: "unknown",
         o["summary"]?.string ?: "", o["mentionsPerson"]?.bool ?: false, o["needsHumanReview"]?.bool ?: false,
       )
     }
@@ -173,12 +175,13 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
       "observation.created" -> {
         val id = p["observationId"]?.string ?: continue
         if (id in obs) continue
+        val followsUp = nonEmpty(p["followsUp"])?.takeIf { it != id }
         obs[id] = FieldObservation(
           id, e.eventId, e.authorDeviceId, e.occurredAt, if (p["kind"]?.string == "photo") "photo" else "note",
           p["humanStatement"]?.string ?: "", if (p["privacyClass"]?.string == "person_related") "person_related" else "general",
           p["evidenceHashes"]?.stringList ?: emptyList(),
           location = p["location"]?.let { l -> l["latE7"]?.long?.let { lat -> l["lonE7"]?.long?.let { lon -> GeoPoint(lat, lon) } } },
-          followsUp = nonEmpty(p["followsUp"]),
+          followsUp = followsUp,
           taskId = nonEmpty(p["taskId"]),
         )
       }
@@ -259,19 +262,33 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
         val t = tasks[id] ?: continue
         if (s !in setOf("acknowledged", "in_progress", "done", "unable")) continue
         val o = p["outcome"]?.string
-        tasks[id] = if ((s == "done" || s == "unable") && o != null && o in TASK_OUTCOMES) {
-          t.copy(status = s, outcome = TaskOutcome(o, (p["note"]?.string ?: "").take(280), nonEmpty(p["reportObservationId"]), e.authorDeviceId, e.occurredAt))
-        } else {
-          t.copy(status = s)
+        tasks[id] = when {
+          (s == "done" || s == "unable") && o != null && o in TASK_OUTCOMES ->
+            t.copy(status = s, outcome = TaskOutcome(o, (p["note"]?.string ?: "").take(280), nonEmpty(p["reportObservationId"]), e.authorDeviceId, e.occurredAt))
+          s == "done" || s == "unable" -> t.copy(status = s)
+          else -> t.copy(status = s, outcome = null) // reopen clears a prior report-back
         }
       }
     }
   }
   // Report-backs: link each follow-up to the report it follows (obs is in time order, so oldest first).
+  // Skip self-links and cycles so followUpIds stay a DAG.
+  fun createsCycle(from: String, to: String): Boolean {
+    var cur: String? = to
+    val seen = HashSet<String>()
+    while (cur != null) {
+      if (cur == from || cur in seen) return true
+      seen += cur
+      cur = obs[cur]?.followsUp
+    }
+    return false
+  }
   val followUps = HashMap<String, MutableList<String>>()
   for (o in obs.values) {
     val f = o.followsUp ?: continue
-    if (f in obs) followUps.getOrPut(f) { mutableListOf() } += o.observationId
+    if (f != o.observationId && f in obs && !createsCycle(o.observationId, f)) {
+      followUps.getOrPut(f) { mutableListOf() } += o.observationId
+    }
   }
   val (team, rollCalls) = projectTeam(sorted)
   return IncidentView(

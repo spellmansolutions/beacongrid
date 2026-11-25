@@ -796,7 +796,7 @@ export class CommandNode {
   /** Seal a checked draft. `withPhoto: false` files the note alone, sparing the mesh a repeat photo. */
   async saveDraft(
     draft: ReportDraft,
-    opts: { note: string; withPhoto: boolean },
+    opts: { note: string; withPhoto: boolean; personRelated?: boolean },
   ): Promise<void> {
     const meta: BlobMeta | null = opts.withPhoto
       ? await this.node.addBlob(draft.mime, draft.bytes)
@@ -805,13 +805,13 @@ export class CommandNode {
       observationId: `obs-${ulid(Date.now()).slice(-10).toLowerCase()}`,
       kind: meta ? "photo" : "note",
       humanStatement: opts.note.trim().slice(0, 280),
-      privacyClass: "general",
+      privacyClass: opts.personRelated ? "person_related" : "general",
       location: draft.location,
       evidenceHashes: meta ? [meta.hash] : [],
     });
     this.log(
       "info",
-      `${meta ? "Photo report" : "Note (photo left out)"} added at the staging post`,
+      `${meta ? "Photo report" : "Note (photo left out)"}${opts.personRelated ? " (about a person · stays off the cloud)" : ""} added at the staging post`,
     );
   }
 
@@ -1046,12 +1046,18 @@ export class CommandNode {
       const img = await downscale(c.file);
       meta = await this.node.addBlob(img.mime, img.bytes);
     }
+    // Comments on a person-related report stay off the cloud even if the box was left unchecked.
+    const onPersonReport =
+      c.targetType === "observation" &&
+      this.snap.view.observations.get(c.targetId)?.privacyClass ===
+        "person_related";
     await this.node.append("comment.added", {
       commentId: `cm-${ulid(Date.now()).slice(-10).toLowerCase()}`,
       target: { type: c.targetType, id: c.targetId },
       text: c.text.trim().slice(0, 500),
       authorLabel: this.snap.commanderName.trim().slice(0, 40),
-      privacyClass: c.personRelated ? "person_related" : "general",
+      privacyClass:
+        c.personRelated || onPersonReport ? "person_related" : "general",
       evidenceHashes: meta ? [meta.hash] : [],
     });
   }
@@ -1064,6 +1070,7 @@ export class CommandNode {
     text: string;
     lon: number;
     lat: number;
+    personRelated?: boolean;
   }): Promise<void> {
     await this.node.append("place.pinned", {
       placeId: `pl-${ulid(Date.now()).slice(-10).toLowerCase()}`,
@@ -1071,6 +1078,7 @@ export class CommandNode {
       priority: p.priority,
       title: p.title.trim().slice(0, 80),
       text: p.text.trim().slice(0, 280),
+      privacyClass: p.personRelated ? "person_related" : "general",
       location: {
         latE7: Math.round(p.lat * 1e7),
         lonE7: Math.round(p.lon * 1e7),
@@ -1209,6 +1217,16 @@ export class CommandNode {
           modelState: this.snap.modelState,
         },
       );
+      // A peer may have tagged while we waited; do not double-author the same purpose.
+      const latest = this.snap.view.observations.get(obs.observationId);
+      if (latest?.suggestions.some((s) => s.purpose === purpose)) {
+        this.setAi(obs.observationId, null);
+        this.log(
+          "ai",
+          `Skipped ${purpose} for ${obs.observationId}: a peer already suggested`,
+        );
+        return;
+      }
       await this.node.append("ai.suggestion", {
         observationId: obs.observationId,
         purpose,

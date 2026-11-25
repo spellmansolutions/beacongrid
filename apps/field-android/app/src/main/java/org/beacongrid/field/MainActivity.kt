@@ -680,6 +680,7 @@ private fun ReportBackForm(vm: FieldViewModel, s: UiState, task: FieldTask, onCl
   val l = Ledger.colors
   var outcome by rememberSaveable(task.taskId) { mutableStateOf<String?>(null) }
   var note by rememberSaveable(task.taskId) { mutableStateOf("") }
+  var person by rememberSaveable(task.taskId) { mutableStateOf(false) }
   var photo by remember(task.taskId) { mutableStateOf<ByteArray?>(null) }
   val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
     photo = uri?.let { context.contentResolver.openInputStream(it)?.use { st -> st.readBytes() } }
@@ -691,6 +692,7 @@ private fun ReportBackForm(vm: FieldViewModel, s: UiState, task: FieldTask, onCl
       outcome = rb.outcome
       // Keep an edit the review made (a redaction), without the prefix.
       note = d.note.removePrefix(ReportBack.prefix(rb.outcome)).trim()
+      person = d.personRelated
       photo = d.jpeg
       vm.reportBackRestored()
     }
@@ -707,6 +709,10 @@ private fun ReportBackForm(vm: FieldViewModel, s: UiState, task: FieldTask, onCl
       supportingText = { Text("${note.length} / 280", style = MonoLabel) },
       colors = ledgerFieldColors(),
     )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Checkbox(person, { person = it })
+      Text("About a person (stays on this phone)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       LedgerButton(
         if (photo == null) "Attach a photo" else "Photo attached",
@@ -730,7 +736,7 @@ private fun ReportBackForm(vm: FieldViewModel, s: UiState, task: FieldTask, onCl
       LedgerActionRow(
         listOf(
           LedgerAction("Check and send", primary = true, enabled = outcome != null && s.preSend == null) {
-            outcome?.let { vm.reportBack(task, it, note, photo) }
+            outcome?.let { vm.reportBack(task, it, note, photo, person) }
             onClose()
           },
           LedgerAction("Cancel", onClick = onClose),

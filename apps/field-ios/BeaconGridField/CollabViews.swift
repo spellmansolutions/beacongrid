@@ -318,16 +318,13 @@ struct ReportBackForm: View {
     focused = false
     let at = model.newReportLocation()
     place = at
-    guard !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      Task { await send() }
-      return
-    }
+    // Always run the pre-send check (photo problems and personal details), even when the note is empty.
     stage = .checking
     let text = note
     Task {
       let r = await model.preSendCheck(note: text, at: at)
       guard stage == .checking else { return }
-      if r.personal == nil && r.sameAs == nil { await send() } else { stage = .review(r) }
+      if r.personal == nil && r.sameAs == nil && r.photoProblem == "none" { await send() } else { stage = .review(r) }
     }
   }
 
@@ -546,6 +543,7 @@ struct PinPlaceForm: View {
   @State private var priority: PlacePriority = .normal
   @State private var title = ""
   @State private var details = ""
+  @State private var personRelated = false
   @State private var saving = false
 
   var body: some View {
@@ -582,12 +580,13 @@ struct PinPlaceForm: View {
           .lineLimit(2...4)
           .onChange(of: details) { _, t in if t.count > 280 { details = String(t.prefix(280)) } }
           .ledgerInput()
+        Toggle("About a person (stays on this phone)", isOn: $personRelated)
       }
     } actions: {
       Button(saving ? "Pinning…" : "Pin note") {
         saving = true
         Task {
-          if await model.pinPlace(kind: kind, priority: priority, title: title, text: details) { close() }
+          if await model.pinPlace(kind: kind, priority: priority, title: title, text: details, personRelated: personRelated) { close() }
           saving = false
         }
       }

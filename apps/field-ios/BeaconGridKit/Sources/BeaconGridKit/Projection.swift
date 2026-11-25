@@ -28,9 +28,12 @@ public struct AIOutput: Sendable, Equatable, Codable {
   }
 
   init?(_ v: JSONValue?) {
-    guard let o = v?.object, let c = o["category"]?.string else { return nil }
+    guard let o = v?.object, let c = o["category"]?.string,
+      // Match mesh-core: suggestions without a tags array are ignored.
+      let tagsArr = o["tags"]?.stringArray
+    else { return nil }
     category = c
-    tags = o["tags"]?.stringArray ?? []
+    tags = tagsArr
     accessState = o["accessState"]?.string ?? "unknown"
     summary = o["summary"]?.string ?? ""
     mentionsPerson = o["mentionsPerson"]?.bool ?? false
@@ -264,12 +267,14 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
     switch e.eventType {
     case "observation.created":
       guard let id = p["observationId"]?.string, v.observations[id] == nil else { continue }
+      let follows = nonEmpty(p["followsUp"]?.string)
       v.observations[id] = FieldObservation(
         observationId: id, createdEventId: e.eventId, authorDeviceId: e.authorDeviceId, occurredAt: e.occurredAt,
         kind: p["kind"]?.string == "photo" ? "photo" : "note", humanStatement: p["humanStatement"]?.string ?? "",
         privacyClass: p["privacyClass"]?.string == "person_related" ? "person_related" : "general",
         evidenceHashes: p["evidenceHashes"]?.stringArray ?? [], location: GeoPoint(p["location"]),
-        followsUp: nonEmpty(p["followsUp"]?.string), taskId: nonEmpty(p["taskId"]?.string))
+        // A report cannot follow itself up.
+        followsUp: follows == id ? nil : follows, taskId: nonEmpty(p["taskId"]?.string))
     case "task.created":
       // A task without a named approver is ignored: AI can never dispatch.
       guard let id = p["taskId"]?.string, v.tasks[id] == nil, let by = p["approvedBy"]?.string, !by.isEmpty else { continue }
@@ -336,6 +341,9 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
         v.tasks[id]!.outcome = TaskReportBack(
           outcome: outcome, note: String((p["note"]?.string ?? "").prefix(280)),
           reportObservationId: nonEmpty(p["reportObservationId"]?.string), byDeviceId: e.authorDeviceId, at: e.occurredAt)
+      } else if s != "done", s != "unable" {
+        // Reopening clears a prior report-back; outcome only applies while done/unable.
+        v.tasks[id]!.outcome = nil
       }
     default: break
     }

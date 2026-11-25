@@ -227,8 +227,10 @@ export function threadPrompt(
   subject: string,
   input: ReturnType<typeof threadInput>,
 ): string {
+  // Callers must not pass person-related report text as subject (Command uses a generic label).
+  const about = subject.trim().slice(0, 160) || "this thread";
   return `You summarise a comment thread for the duty commander of a volunteer disaster team.
-The thread is about: """${subject.slice(0, 160)}"""
+The thread is about: """${about}"""
 - points: up to 3: the current state first (what the latest comments say is true now), then what changed and who is doing what. Each cites one comment by its number.
 - needsReply: one short line naming an open question or request in the thread, or empty.
 - Use only what the comments say. Never include names of members of the public, addresses, coordinates, phone numbers or counts of people.
