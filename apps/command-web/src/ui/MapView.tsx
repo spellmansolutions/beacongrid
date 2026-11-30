@@ -173,16 +173,16 @@ export function MapView({
       seen.add(p.id);
       let mk = placeMarkers.current.get(p.id);
       if (!mk) {
-        mk = new Marker({
-          element: document.createElement("div"),
-          anchor: "bottom",
-        })
+        // MapLibre owns the outer element's classes (maplibregl-marker positions it); style a child.
+        const outer = document.createElement("div");
+        outer.appendChild(document.createElement("div"));
+        mk = new Marker({ element: outer, anchor: "bottom" })
           .setLngLat([p.lon, p.lat])
           .addTo(m);
         placeMarkers.current.set(p.id, mk);
       }
       mk.setLngLat([p.lon, p.lat]);
-      const el = mk.getElement();
+      const el = mk.getElement().firstElementChild as HTMLElement;
       el.className = `place-marker ${p.priority}${p.retired ? " retired" : ""}`;
       el.textContent = `${p.kind.replace(/_/g, " ").toUpperCase()} · ${p.title}`;
       el.setAttribute(
@@ -294,14 +294,16 @@ export function MapView({
       seen.add(t.id);
       let mk = teamMarkers.current.get(t.id);
       if (!mk) {
+        // MapLibre owns the outer element's classes (maplibregl-marker positions it); style a child.
         const el = document.createElement("div");
+        el.appendChild(document.createElement("div"));
         mk = new Marker({ element: el, anchor: "left" })
           .setLngLat([t.lon, t.lat])
           .addTo(m);
         teamMarkers.current.set(t.id, mk);
       }
       mk.setLngLat([t.lon, t.lat]);
-      const el = mk.getElement();
+      const el = mk.getElement().firstElementChild as HTMLElement;
       el.className = `team-marker${t.sos ? " sos" : t.overdue ? " overdue" : ""}${!t.sos && t.ageMin >= 10 ? " stale" : ""}`;
       el.textContent = t.sos
         ? `SOS · ${t.label}`

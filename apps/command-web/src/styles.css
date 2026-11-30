@@ -472,6 +472,8 @@ textarea {
   flex-wrap: wrap;
   gap: 0.3rem;
 }
+/* A citation chip in a narrow column wraps instead of pushing the column wider. */
+.tags .badge { white-space: normal; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 .form-grid {
   display: grid;
   gap: 0.6rem;
@@ -801,7 +803,8 @@ h3 {
 .photo-missing {
   border: 1px solid var(--ink);
 }
-.tabs { flex-wrap: nowrap; overflow-x: auto; }
+/* Wrap rather than scroll: seven tabs do not fit the queue column, and a scrolled-off tab is never found. */
+.tabs { flex-wrap: wrap; overflow-x: visible; }
 .tabs button { padding: 0.4rem 0.5rem; font-size: 0.9375rem; white-space: nowrap; }
 
 /* ---- chat and broadcasts ------------------------------------------------------------------- */

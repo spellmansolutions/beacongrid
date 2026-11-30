@@ -75,6 +75,7 @@ export function BriefingPanel({
               margin: 0,
               paddingLeft: "1.25rem",
               display: "grid",
+              gridTemplateColumns: "minmax(0, 1fr)",
               gap: "0.5rem",
             }}
           >

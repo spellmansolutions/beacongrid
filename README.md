@@ -12,7 +12,7 @@ the cloud checks that work.
 
 ## Status
 
-Work in progress. This section lists what exists in the repository today.
+Submitted to #BuildHybridAI 2026 (30 November 2026). This section lists what exists in the repository and how each part was verified.
 
 | Part | State |
 |---|---|
@@ -20,13 +20,13 @@ Work in progress. This section lists what exists in the repository today.
 | `packages/event-schema` — envelope schema, AI output schema, taxonomy, canonical hash vectors | Working, tested |
 | `packages/mesh-core` — RescueMesh journal, store-and-forward sync, projections | Working, tested |
 | `tools/radiosim` — simulated local radio (WebSocket server + in-process model) and topology view at `http://127.0.0.1:8787/` | Working, tested |
-| `apps/command-web` — Command web: mesh node, IndexedDB journal, map, queue, evidence inspector, AI Logic hybrid inference with route badges, cloud second opinion with disagreement flag, Firestore gateway, cross-report leads, human-approved tasks | Working against RadioSim and the live Firebase project; cloud route verified; Chrome on-device route coded, waiting on the model download |
+| `apps/command-web` — Command web: mesh node, IndexedDB journal, map, queue, evidence inspector, AI Logic hybrid inference with route badges, cloud second opinion with disagreement flag, Firestore gateway, cross-report leads, human-approved tasks | Working against RadioSim and the live Firebase project; cloud route verified; Chrome on-device route verified (Gemini Nano in Chrome tagged a photo from an offline, model-less Android emulator with Command's uplink cut, and the suggestion returned over the mesh) |
 | `tools/radiosim/src/field-sim.ts` — simulated field device with no model | Working |
 | `fixtures/` — public-domain FEMA photos ([attribution](fixtures/ATTRIBUTION.md)) | 4 photos |
 | Firebase project `beacongrid-hybrid` (AI Logic with Gemini Developer API, App Check enforced, anonymous Auth, Firestore, Remote Config) | Live; Firestore rules (8 emulator tests) and Remote Config template deployed from `infra/firebase/` |
 | Hosted Command web: https://beacongrid-hybrid.web.app (Firebase Hosting; App Check via reCAPTCHA Enterprise) | Live; cloud sync, leads and AI Logic verified on the public URL. The simulated mesh needs RadioSim running locally |
-| `apps/field-ios` — SwiftUI field app: journal-first capture, Apple Foundation Models note structuring (on-device, `@Generable`), cloud Gemini via Firebase AI Logic on the same session API, person-related privacy gate, photo hand-off to the mesh, tasks inbox; `BeaconGridKit` Swift package (11 tests, verifies TypeScript-sealed and -signed envelopes) | Working in the iOS 27 Simulator: on-device structuring verified, joined the mesh, photo tagged by Command web and returned, cloud acceptance and task round trip verified |
-| `apps/field-android` — Kotlin/Compose field app: journal-first photo capture, Firebase AI Logic hybrid model (`OnDeviceConfig`, Gemini Nano status/download, route from `inferenceSource`), privacy gate, offline hand-off to the mesh, tasks; `:mesh` module (17 JVM tests, verifies TypeScript-sealed and -signed envelopes) | Working on emulators: cloud fallback verified, two emulators and the iOS Simulator converged; on-device Nano needs a supported phone (stretch S1) |
+| `apps/field-ios` — SwiftUI field app: journal-first capture, Apple Foundation Models note structuring (on-device, `@Generable`), cloud Gemini via Firebase AI Logic on the same session API, person-related privacy gate, photo hand-off to the mesh, tasks inbox; `BeaconGridKit` Swift package (35 tests, verifies TypeScript-sealed and -signed envelopes) | Working in the iOS 27 Simulator: on-device structuring verified, joined the mesh, photo tagged by Command web and returned, cloud acceptance and task round trip verified |
+| `apps/field-android` — Kotlin/Compose field app: journal-first photo capture, Firebase AI Logic hybrid model (`OnDeviceConfig`, Gemini Nano status/download, route from `inferenceSource`), privacy gate, offline hand-off to the mesh, tasks; `:mesh` module (44 JVM tests, verifies TypeScript-sealed and -signed envelopes) | Working on emulators: cloud fallback verified, two emulators and the iOS Simulator converged; on-device Nano needs a supported phone (stretch S1) |
 
 ## Run what exists
 
