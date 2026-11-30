@@ -464,7 +464,7 @@ export class CommandNode {
   /** Must be called from a click handler: Chrome only downloads models after a user gesture. */
   async prepareModel(): Promise<void> {
     this.set({ downloadProgress: 0 });
-    this.log("ai", "Preparing the on-device model (Gemini Nano in Chrome)");
+    this.log("ai", "Preparing the on-device model (Chrome built-in AI)");
     try {
       await prepareOnDeviceModel(this.snap.policy, (p) =>
         this.set({ downloadProgress: p }),

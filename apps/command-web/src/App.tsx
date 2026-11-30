@@ -54,7 +54,7 @@ function ModelPill({ snap, node }: { snap: Snapshot; node: CommandNode }) {
       </span>
     );
   if (s === "available")
-    return <span className="pill ok">On-device model ready (Gemini Nano)</span>;
+    return <span className="pill ok">On-device model ready (Chrome built-in AI)</span>;
   if (s === "downloadable" || s === "downloading")
     return (
       <button className="pill warn" onClick={() => void node.prepareModel()}>

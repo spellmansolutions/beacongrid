@@ -38,7 +38,7 @@ export function BriefingPanel({
         </button>
         <small>
           {local
-            ? `On-device (Gemini Nano in Chrome)${snap.uplink ? "" : ": works with the uplink down"}`
+            ? `On-device (Chrome built-in AI)${snap.uplink ? "" : ": works with the uplink down"}`
             : snap.uplink
               ? "No on-device model here: the cloud writes it"
               : "Needs an on-device model or the uplink"}

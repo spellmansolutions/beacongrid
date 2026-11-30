@@ -230,7 +230,7 @@ export async function tagPhoto(
     route,
     model:
       route === "ON_DEVICE"
-        ? `${ctx.policy.ondevice_model_tier} (Chrome)`
+        ? "Chrome built-in AI"
         : ctx.policy.cloud_model,
     promptVersion: template.version,
     latencyMs,
@@ -446,7 +446,7 @@ export async function brief(
     route,
     model:
       route === "ON_DEVICE"
-        ? `${ctx.policy.ondevice_model_tier} (Chrome)`
+        ? "Chrome built-in AI"
         : ctx.policy.cloud_model,
     promptVersion: since ? HANDOVER_PROMPT_VERSION : BRIEFING_PROMPT_VERSION,
     latencyMs: Math.round(performance.now() - started),
@@ -575,7 +575,7 @@ async function textCall(
     route,
     model:
       route === "ON_DEVICE"
-        ? `${ctx.policy.ondevice_model_tier} (Chrome)`
+        ? "Chrome built-in AI"
         : ctx.policy.cloud_model,
     latencyMs: Math.round(performance.now() - started),
   };

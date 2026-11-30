@@ -233,7 +233,7 @@ function Review({
       <h2 id="add-h">Before you send</h2>
       <p className="muted">
         {check.checkedBy === "model"
-          ? `Checked on this station (Gemini Nano in Chrome, ${(check.latencyMs / 1000).toFixed(1)} s). AI suggests; you decide.`
+          ? `Checked on this station (Chrome built-in AI, ${(check.latencyMs / 1000).toFixed(1)} s). AI suggests; you decide.`
           : "Checked by rules only: there is no on-device model here, and this check never uses the cloud."}
       </p>
       {error && <p className="flag">{error}</p>}
