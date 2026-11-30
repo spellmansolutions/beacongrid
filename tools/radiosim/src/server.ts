@@ -64,6 +64,9 @@ export async function startRadioSim(opts: { port?: number; host?: string; rangeM
   const sim = new RadioSim({ rangeM: opts.rangeM });
   const controls = new Set<WebSocket>();
   const devices = new Set<WebSocket>();
+  // The socket that currently speaks for each device id. A reloaded page reconnects under the
+  // same id before its old socket's close arrives; that late close must not remove the device.
+  const socketFor = new Map<string, WebSocket>();
 
   const http = createHttpServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://radiosim');
@@ -118,6 +121,7 @@ export async function startRadioSim(opts: { port?: number; host?: string; rangeM
       const id = url.searchParams.get('deviceId');
       if (!id) return ws.close(1008, 'deviceId required');
       devices.add(ws);
+      socketFor.set(id, ws);
       const send = (out: SimOut) => {
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(out));
       };
@@ -145,6 +149,8 @@ export async function startRadioSim(opts: { port?: number; host?: string; rangeM
       });
       ws.on('close', () => {
         devices.delete(ws);
+        if (socketFor.get(id) !== ws) return; // a newer connection already took over this id
+        socketFor.delete(id);
         sim.leave(id);
       });
     });

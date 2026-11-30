@@ -285,3 +285,27 @@ test('a client that sends no hop count interoperates (counted as the author)', a
   assert.ok(sent.some((m) => m.t === 'want' && m.blobHashes.includes(meta.hash)));
   assert.equal(a.photoHops(meta.hash), 1);
 });
+
+test('a reconnect under the same device id survives the old socket closing late', async () => {
+  const { WebSocket } = await import('ws');
+  const srv = await startRadioSim({ port: 0, rangeM: 100 });
+  const url = `ws://127.0.0.1:${srv.port}/mesh?deviceId=web-reload&platform=web`;
+  const open = (ws: InstanceType<typeof WebSocket>) => new Promise((r) => ws.once('open', r));
+  const nodes = async () =>
+    ((await (await fetch(`http://127.0.0.1:${srv.port}/api/state`)).json()) as { nodes: { id: string }[] }).nodes.map((n) => n.id);
+  try {
+    const first = new WebSocket(url);
+    await open(first);
+    const second = new WebSocket(url); // the reloaded page joins before the old socket closes
+    await open(second);
+    first.close();
+    await new Promise((r) => first.once('close', r));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(await nodes(), ['web-reload']);
+    second.close();
+    await new Promise((r) => second.once('close', r));
+    await waitFor(async () => (await nodes()).length === 0);
+  } finally {
+    await srv.close();
+  }
+});
