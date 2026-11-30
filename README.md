@@ -7,6 +7,8 @@ for [#BuildHybridAI 2026](https://firebasehybridaihackathon.devpost.com/).
 > rescue navigation, medical triage or structural assessment. All incident data here is simulated.
 > AI never changes verification state and never dispatches a task; a named human does.
 
+**Demo video (2:35):** https://youtu.be/R7BLr_B4RQg · **Live Command web:** https://beacongrid-hybrid.web.app
+
 When the network dies, the nearest device with a model keeps responders working. When it returns,
 the cloud checks that work.
 
