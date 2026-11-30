@@ -21,13 +21,31 @@ object ChatAi {
 
   private fun ms(iso: String): Long? = runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull()
 
+  internal fun restrictedMessageIds(messages: Collection<MessageView>): Set<String> {
+    val messagesById = messages.associateBy { it.messageId }
+    val held = messages.filter {
+      it.privacyClass != "general" || it.text.startsWith("SOS update (") || it.text.startsWith("SOS: I need help. ")
+    }.mapTo(HashSet()) { it.messageId }
+    var changed: Boolean
+    do {
+      changed = false
+      for (m in messages) {
+        if (m.replyTo?.let { it !in messagesById || it in held } == true) {
+          changed = held.add(m.messageId) || changed
+        }
+      }
+    } while (changed)
+    return held
+  }
+
   /**
    * Others' general messages and broadcasts since [since] (ISO time), newest first, at most 15,
    * numbered 1..n. Person-related messages are only counted.
    */
   fun catchUpInput(messages: Collection<MessageView>, broadcasts: Collection<BroadcastView>, since: String, stationId: String, now: Instant): CatchUpInput {
     val fresh = messages.filter { it.at >= since && it.authorDeviceId != stationId }
-    val general = fresh.filter { it.privacyClass == "general" }
+    val held = restrictedMessageIds(messages)
+    val general = fresh.filterNot { it.messageId in held }
     val all = (
       broadcasts.filter { it.at >= since && it.authorDeviceId != stationId }.map { Raw(it.broadcastId, "broadcast", it.issuedBy, it.at, it.text) } +
         general.map { Raw(it.messageId, "message", it.authorLabel.ifEmpty { it.authorDeviceId }, it.at, it.text.ifEmpty { "(photo)" }) }

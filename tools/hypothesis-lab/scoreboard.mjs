@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const dir = dirname(fileURLToPath(import.meta.url));
+const dir = process.argv[2] ?? dirname(fileURLToPath(import.meta.url));
 
 function parse(label) {
   const text = readFileSync(join(dir, `results-${label}.txt`), 'utf8');
@@ -33,7 +33,7 @@ const meta = {
   O3: { cat: 'privacy', sev: 2, cost: 1, wave: 1, note: 'place privacyClass held + UI' },
   O4: { cat: 'privacy', sev: 2, cost: 1, wave: 1, note: 'Briefing omits responder positions' },
   P1: { cat: 'privacy', sev: 2, cost: 1, wave: 1, note: 'Thread subject on tasks/places generic' },
-  A1: { cat: 'ai_race', sev: 2, cost: 2, wave: 0, note: 'Fixed in runAi (re-check peer suggestions after await; no automated oracle)' },
+  A1: { cat: 'ai_race', sev: 2, cost: 2, wave: 0, note: 'Command retag integration test in npm test' },
 };
 
 let candidate, baseline;
@@ -58,6 +58,7 @@ push('| Id | Category | Baseline | Candidate | Verdict | Priority |');
 push('|---|---|---|---|---|---|');
 
 const openFails = [];
+let failed = false;
 
 for (const id of Object.keys(meta).sort()) {
   const m = meta[id];
@@ -67,12 +68,14 @@ for (const id of Object.keys(meta).sort()) {
   const cp = c ? (c.pass ? 'PASS' : 'FAIL') : '—';
   let verdict;
   if (m.wave === 0) {
-    verdict = 'DONE (code fix)';
+    verdict = 'Covered separately by the Command retag test';
   } else if (m.wave === 1) {
     if (c?.pass && b && !b.pass) verdict = 'FIX HELPED (A/B)';
     else if (c?.pass && b?.pass) verdict = 'already true on HEAD';
-    else if (c?.pass) verdict = 'pass (no baseline row)';
-    else verdict = 'REGRESSION — fix incomplete';
+    else {
+      failed = true;
+      verdict = !b || !c ? 'MISSING ORACLE RESULT' : 'FAIL';
+    }
   } else {
     if (!c && !b) {
       verdict = 'queued — no oracle yet';
@@ -110,7 +113,7 @@ push('## Orchestration order (open only)');
 push('');
 openFails.sort((a, b) => b.score - a.score);
 if (!openFails.length) {
-  push('No open failures — all characterization oracles pass.');
+  push(failed ? 'One or more required checks failed above.' : 'No failures in required checks.');
 } else {
   let n = 1;
   for (const f of openFails) {
@@ -132,3 +135,5 @@ if (!openFails.length) {
 const out = lines.join('\n') + '\n';
 writeFileSync(join(dir, 'SCOREBOARD.md'), out);
 console.log(out);
+
+if (failed) process.exitCode = 1;

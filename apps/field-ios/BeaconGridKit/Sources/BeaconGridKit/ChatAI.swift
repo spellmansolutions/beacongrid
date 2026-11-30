@@ -34,11 +34,31 @@ public struct CatchUpInput: Sendable, Equatable {
   public var personRelated: Int
 }
 
+func restrictedMessageIds(_ messages: [FieldMessage]) -> Set<String> {
+  let ids = Set(messages.map(\.messageId))
+  var held = Set(messages.filter {
+    $0.privacyClass != "general" || $0.text.hasPrefix("SOS update (") || $0.text.hasPrefix("SOS: I need help. ")
+  }.map(\.messageId))
+  var changed = false
+  repeat {
+    changed = false
+    for m in messages {
+      if let parent = m.replyTo, !ids.contains(parent) || held.contains(parent),
+        held.insert(m.messageId).inserted
+      {
+        changed = true
+      }
+    }
+  } while changed
+  return held
+}
+
 /// Others' general messages and broadcasts since `since`, newest first, at most 15, numbered 1..n.
 /// Person-related messages since then are only counted.
 public func catchUpInput(messages: [FieldMessage], broadcasts: [FieldBroadcast], since: String, stationId: String, now: Date) -> CatchUpInput {
   let fresh = messages.filter { $0.at >= since && $0.authorDeviceId != stationId }
-  let general = fresh.filter { $0.privacyClass == "general" }
+  let held = restrictedMessageIds(messages)
+  let general = fresh.filter { !held.contains($0.messageId) }
   struct Row {
     var id, kind, from, at, text: String
   }

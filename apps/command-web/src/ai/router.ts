@@ -346,8 +346,8 @@ export async function brief(
   centre: { lat: number; lon: number },
   ctx: RouteContext,
   since?: string,
-  overdue: { minutesSilent: number; lastPositionMetres: string }[] = [],
-  sos: { minutesAgo: number; positionMetres: string; reasons: string[] }[] = [],
+  overdue: { minutesSilent: number; lastPositionMetres?: string }[] = [],
+  sos: { minutesAgo: number; positionMetres?: string; reasons: string[] }[] = [],
   outcomes: {
     task: string;
     outcome: string;

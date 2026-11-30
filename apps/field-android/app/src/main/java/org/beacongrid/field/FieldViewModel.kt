@@ -897,7 +897,8 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     }
     setBrief(task.taskId, BriefState.Working)
     try {
-      val r = FieldAI.taskBrief(task.description, input, s.uplink, s.model == FieldAI.ModelState.AVAILABLE)
+      val allowCloud = s.view.tasks[task.taskId]?.cloudRestricted == false
+      val r = FieldAI.taskBrief(task.description, input, s.uplink && allowCloud, s.model == FieldAI.ModelState.AVAILABLE)
       val brief = r.brief
       if (brief == null) {
         setBrief(task.taskId, BriefState.Unavailable("The model gave no brief that cites a report. Read the reports yourself."))
@@ -927,7 +928,8 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) { store.getBlob(h)?.second }?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
       }
       val s = _state.value
-      val r = FieldAI.tag(bitmap, obs.humanStatement, obs.privacyClass == "person_related", s.uplink, s.model == FieldAI.ModelState.AVAILABLE)
+      val meshOnly = s.view.observations[observationId]?.cloudRestricted != false
+      val r = FieldAI.tag(bitmap, obs.humanStatement, obs.privacyClass == "person_related" || meshOnly, s.uplink, s.model == FieldAI.ModelState.AVAILABLE)
       val payload = mutableMapOf(
         "observationId" to Json.of(observationId), "purpose" to Json.of("capture_tags"), "route" to Json.of(r.route),
         "model" to Json.of(r.model), "promptVersion" to Json.of(FieldAI.PROMPT_VERSION), "latencyMs" to Json.of(r.latencyMs),
@@ -1073,7 +1075,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
       ready.await()
       val (lat, lon) = here()
       val text = "SOS update ($sosId): " + listOfNotNull(r.takeIf { it.isNotEmpty() }?.joinToString(", "), n.takeIf { it.isNotEmpty() }).joinToString(". ")
-      sealMessage(ChatDraft(text, null, false, null, null, lat, lon))
+      sealMessage(ChatDraft(text, null, true, null, null, lat, lon))
       say("SOS details sent to everyone")
     }
   }

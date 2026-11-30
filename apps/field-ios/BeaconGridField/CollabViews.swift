@@ -282,7 +282,7 @@ struct ReportBackForm: View {
           .onChange(of: note) { _, t in if t.count > 280 { note = String(t.prefix(280)) } }
         if personRelated {
           LedgerRule()
-          LedgerBadge(text: "About a person · stays on this phone", color: Ledger.ink, systemImage: "lock.fill").padding(12)
+          LedgerBadge(text: "About a person · stays on the mesh", color: Ledger.ink, systemImage: "lock.fill").padding(12)
         }
       } actions: {
         PhotosPicker(selection: $pickerItem, matching: .images) {
@@ -504,6 +504,9 @@ struct PlaceRow: View {
         HStack(spacing: 6) {
           PriorityBadge(priority: place.priority)
           LedgerBadge(text: place.kind.label, color: Ledger.ink)
+          if place.privacyClass == "person_related" {
+            LedgerBadge(text: "Person · off cloud", color: Ledger.ink, systemImage: "lock.fill")
+          }
           Text(direction.uppercased()).font(Ledger.label).foregroundStyle(Ledger.ink)
         }
         Text(place.title)
@@ -580,7 +583,7 @@ struct PinPlaceForm: View {
           .lineLimit(2...4)
           .onChange(of: details) { _, t in if t.count > 280 { details = String(t.prefix(280)) } }
           .ledgerInput()
-        Toggle("About a person (stays on this phone)", isOn: $personRelated)
+        Toggle("About a person (stays on the mesh)", isOn: $personRelated)
       }
     } actions: {
       Button(saving ? "Pinning…" : "Pin note") {

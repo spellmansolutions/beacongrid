@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -207,7 +208,7 @@ private fun PinPlaceForm(vm: FieldViewModel, s: UiState, onDone: () -> Unit) {
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
       Checkbox(person, { person = it })
-      Text("About a person (stays on this phone)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+      Text("About a person (stays on the mesh)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
     }
     Text("Everyone on the mesh sees it, at your current position (simulated).", style = MaterialTheme.typography.bodySmall, color = l.muted)
   }

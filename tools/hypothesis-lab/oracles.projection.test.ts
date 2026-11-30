@@ -64,4 +64,6 @@ test('O5 projection: mutual followsUp cycle should not pollute both sides', asyn
   // Characterization of desired policy: break cycles (neither side lists the other).
   assert.deepEqual(aFollows, [], 'O5: cycle A←B should not list B under A');
   assert.deepEqual(bFollows, [], 'O5: cycle B←A should not list A under B');
+  assert.equal(view.observations.get('a1')!.followsUp, null);
+  assert.equal(view.observations.get('b1')!.followsUp, null);
 });

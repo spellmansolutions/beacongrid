@@ -86,7 +86,7 @@ export interface TaskView {
   createdAt: string;
   kind: TaskKind;
   /** The report-back, when the task is done or could not be done. */
-  outcome: { outcome: TaskOutcome; note: string; reportObservationId: string | null; byDeviceId: string; at: string } | null;
+  outcome: { eventId: string; outcome: TaskOutcome; note: string; reportObservationId: string | null; byDeviceId: string; at: string } | null;
 }
 
 export type CommentTargetType = 'observation' | 'task' | 'place' | 'sos' | 'lead';
@@ -415,6 +415,7 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
         task.status = s;
         if ((s === 'done' || s === 'unable') && (TASK_OUTCOMES as readonly string[]).includes(str(p.outcome))) {
           task.outcome = {
+            eventId: e.eventId,
             outcome: p.outcome as TaskOutcome,
             note: str(p.note).slice(0, 280),
             reportObservationId: str(p.reportObservationId) || null,
@@ -506,18 +507,18 @@ export function projectIncident(events: EventEnvelope[]): IncidentView {
     }
     return false;
   };
+  const invalidFollowUps: ObservationView[] = [];
   for (const o of [...view.observations.values()].sort((a, b) =>
     a.occurredAt < b.occurredAt ? -1 : a.occurredAt > b.occurredAt ? 1 : a.observationId < b.observationId ? -1 : a.observationId > b.observationId ? 1 : 0,
   )) {
-    if (
-      o.followsUp &&
-      o.followsUp !== o.observationId &&
-      view.observations.has(o.followsUp) &&
-      !followUpCreatesCycle(o.observationId, o.followsUp)
-    ) {
-      view.observations.get(o.followsUp)!.followUpIds.push(o.observationId);
+    if (!o.followsUp) continue;
+    if (followUpCreatesCycle(o.observationId, o.followsUp)) {
+      invalidFollowUps.push(o);
+    } else {
+      view.observations.get(o.followsUp)?.followUpIds.push(o.observationId);
     }
   }
+  for (const o of invalidFollowUps) o.followsUp = null;
 
   // Calls for help. A resolution counts from the caller, or from anyone who names themselves.
   for (const e of sorted) {

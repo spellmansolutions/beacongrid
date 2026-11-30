@@ -72,9 +72,9 @@ export function briefingInput(
   centre: { lat: number; lon: number },
   since?: string,
   /** Responders not heard from past the overdue threshold: minutes silent and last position. */
-  overdue: { minutesSilent: number; lastPositionMetres: string }[] = [],
+  overdue: { minutesSilent: number; lastPositionMetres?: string }[] = [],
   /** Active calls for help: minutes since raised, last position, reasons. */
-  sos: { minutesAgo: number; positionMetres: string; reasons: string[] }[] = [],
+  sos: { minutesAgo: number; positionMetres?: string; reasons: string[] }[] = [],
   /** Recent task report-backs: what responders found when they went. */
   outcomes: {
     task: string;

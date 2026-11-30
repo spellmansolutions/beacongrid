@@ -49,6 +49,7 @@ import {
   type Purpose,
 } from "../ai/router.ts";
 import { Gateway, type CloudState } from "../cloud/gateway.ts";
+import { heldFromCloud } from "../cloud/privacy.ts";
 import {
   firebaseConfigured,
   loadPolicy,
@@ -513,7 +514,8 @@ export class CommandNode {
     const { provenance } = await authorKeys(events);
     const ownKeyId = this.signer ? await keyIdOf(this.signer.publicKey) : null;
     const view = projectIncident(events);
-    const contradictions = findContradictions([...view.observations.values()]);
+    const held = heldFromCloud(events);
+    const contradictions = findContradictions(observationsForAi(view, held));
     for (const c of contradictions) {
       if (this.flagged.has(c.key)) continue;
       this.flagged.add(c.key);
@@ -716,8 +718,11 @@ export class CommandNode {
     const since =
       this.snap.chatReadAt || new Date(Date.now() - 60 * 60_000).toISOString();
     try {
+      const held = heldFromCloud(await this.store.allEvents());
       const input = catchUpInput(
-        [...this.snap.view.messages.values()],
+        [...this.snap.view.messages.values()].map((m) =>
+          held.eventIds.has(m.eventId) ? { ...m, privacyClass: "person_related" } : m,
+        ),
         [...this.snap.view.broadcasts.values()],
         {
           since,
@@ -874,8 +879,10 @@ export class CommandNode {
     if (this.snap.correlating) return;
     this.set({ correlating: true });
     try {
+      const view = this.snap.view;
+      const held = heldFromCloud(await this.store.allEvents());
       const r = await correlate(
-        [...this.snap.view.observations.values()],
+        observationsForAi(view, held),
         INCIDENT_CENTRE,
         {
           policy: this.snap.policy,
@@ -910,8 +917,10 @@ export class CommandNode {
     if (this.snap.briefingStatus.kind === "working") return;
     this.set({ briefingStatus: { kind: "working" } });
     try {
+      const view = this.snap.view;
+      const held = heldFromCloud(await this.store.allEvents());
       const r = await brief(
-        [...this.snap.view.observations.values()],
+        observationsForAi(view, held),
         INCIDENT_CENTRE,
         {
           policy: this.snap.policy,
@@ -927,50 +936,22 @@ export class CommandNode {
           stationId: this.snap.deviceId,
         })
           .filter((r) => r.state === "overdue")
-          .map((r) => {
-            const loc = r.member.position?.location;
-            const north = loc
-              ? Math.round((loc.latE7 / 1e7 - INCIDENT_CENTRE.lat) * 111_320)
-              : null;
-            const east = loc
-              ? Math.round(
-                  (loc.lonE7 / 1e7 - INCIDENT_CENTRE.lon) *
-                    111_320 *
-                    Math.cos((INCIDENT_CENTRE.lat * Math.PI) / 180),
-                )
-              : null;
-            return {
-              minutesSilent: r.silentMin,
-              lastPositionMetres: loc ? `${east} E, ${north} N` : "unknown",
-            };
-          }),
-        [...this.snap.view.sos.values()]
+          .map((r) => ({ minutesSilent: r.silentMin })),
+        [...view.sos.values()]
           .filter((x) => !x.resolved)
-          .map((x) => {
-            const loc = x.location;
-            const north = loc
-              ? Math.round((loc.latE7 / 1e7 - INCIDENT_CENTRE.lat) * 111_320)
-              : null;
-            const east = loc
-              ? Math.round(
-                  (loc.lonE7 / 1e7 - INCIDENT_CENTRE.lon) *
-                    111_320 *
-                    Math.cos((INCIDENT_CENTRE.lat * Math.PI) / 180),
-                )
-              : null;
-            return {
-              minutesAgo: Math.max(
-                0,
-                Math.round((Date.now() - Date.parse(x.at)) / 60_000),
-              ),
-              positionMetres: loc ? `${east} E, ${north} N` : "unknown",
-              reasons: x.reasons,
-            };
-          }),
-        [...this.snap.view.tasks.values()]
-          .filter(
-            (t) =>
-              t.outcome && Date.now() - Date.parse(t.outcome.at) < 3 * 3600_000,
+          .map((x) => ({
+            minutesAgo: Math.max(
+              0,
+              Math.round((Date.now() - Date.parse(x.at)) / 60_000),
+            ),
+            reasons: x.reasons,
+          })),
+        [...view.tasks.values()]
+          .filter((t) =>
+            t.outcome &&
+            !held.eventIds.has(t.eventId) &&
+            !held.eventIds.has(t.outcome.eventId) &&
+            Date.now() - Date.parse(t.outcome.at) < 3 * 3600_000,
           )
           .sort((a, b) => (a.outcome!.at < b.outcome!.at ? 1 : -1))
           .map((t) => ({
@@ -1114,6 +1095,7 @@ export class CommandNode {
     if (!orig || !f || !src) throw new Error("the follow-up has no tags yet");
     await this.node.append("observation.confirmed", {
       observationId: originalId,
+      sourceObservationId: followUpId,
       disposition: "edited",
       confirmed: {
         category: src.category,
@@ -1136,7 +1118,9 @@ export class CommandNode {
     subject: string,
     comments: CommentView[],
   ): Promise<CatchUpResult> {
-    return summarizeThread(subject, threadInput(comments, new Date()), {
+    const held = heldFromCloud(await this.store.allEvents());
+    const safeComments = comments.filter((c) => !held.eventIds.has(c.eventId));
+    return summarizeThread(subject, threadInput(safeComments, new Date()), {
       policy: this.snap.policy,
       uplink: this.snap.uplink,
       modelState: this.snap.modelState,
@@ -1190,25 +1174,35 @@ export class CommandNode {
   ): Promise<void> {
     const key = `${obs.observationId}:${purpose}`;
     if (this.inFlight.has(key)) return;
-    const hash = obs.evidenceHashes[0];
-    const blob = hash ? await this.store.getBlob(hash) : undefined;
-    if (hash && !blob) {
-      this.setAi(obs.observationId, {
-        kind: "waiting",
-        reason: "record arrived; photo still crossing the mesh",
-      });
-      return;
-    }
-
     this.inFlight.add(key);
-    this.setAi(obs.observationId, { kind: "working", purpose });
     try {
+      const hash = obs.evidenceHashes[0];
+      const blob = hash ? await this.store.getBlob(hash) : undefined;
+      if (hash && !blob) {
+        this.setAi(obs.observationId, {
+          kind: "waiting",
+          reason: "record arrived; photo still crossing the mesh",
+        });
+        return;
+      }
+      const events = await this.store.allEvents();
+      const held = heldFromCloud(events);
+      const suggestions = (journal: EventEnvelope[]) =>
+        projectIncident(journal).observations.get(obs.observationId)?.suggestions
+          .filter((s) => s.purpose === purpose) ?? [];
+      const existing = new Set(suggestions(events).map((s) => s.eventId));
+      if (!manual && existing.size) return;
+      this.setAi(obs.observationId, { kind: "working", purpose });
       const r = await tagPhoto(
         {
           image: blob?.data,
           mime: blob?.meta.mime,
           humanStatement: obs.humanStatement,
-          privacyClass: obs.privacyClass,
+          privacyClass:
+            held.eventIds.has(obs.createdEventId) ||
+            (hash && held.blobHashes.has(hash))
+              ? "person_related"
+              : obs.privacyClass,
           purpose,
         },
         {
@@ -1218,8 +1212,8 @@ export class CommandNode {
         },
       );
       // A peer may have tagged while we waited; do not double-author the same purpose.
-      const latest = this.snap.view.observations.get(obs.observationId);
-      if (latest?.suggestions.some((s) => s.purpose === purpose)) {
+      const latest = suggestions(await this.store.allEvents());
+      if (latest.some((s) => !existing.has(s.eventId))) {
         this.setAi(obs.observationId, null);
         this.log(
           "ai",
@@ -1273,6 +1267,22 @@ export class CommandNode {
     else aiStatus.delete(observationId);
     this.set({ aiStatus });
   }
+}
+
+function observationsForAi(
+  view: IncidentView,
+  held: ReturnType<typeof heldFromCloud>,
+): ObservationView[] {
+  return [...view.observations.values()].map((obs) => ({
+    ...obs,
+    privacyClass: held.eventIds.has(obs.createdEventId)
+      ? "person_related"
+      : obs.privacyClass,
+    confirmed: obs.confirmed && !held.eventIds.has(obs.confirmed.eventId)
+      ? obs.confirmed
+      : null,
+    suggestions: obs.suggestions.filter((s) => !held.eventIds.has(s.eventId)),
+  }));
 }
 
 function loadCommanderName(): string {

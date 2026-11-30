@@ -31,6 +31,21 @@ private func mk(_ type: String, _ author: String, _ payload: [String: JSONValue]
   #expect(view.comments["observation:o1"]?.map(\.commentId) == ["c1"])
 }
 
+@Test func privateAndMissingReportSourcesCloseCloudAIRoutes() throws {
+  let privateReport = try mk("observation.created", "a", ["observationId": "private", "privacyClass": "person_related"], 1)
+  let publicReport = try mk("observation.created", "a", ["observationId": "public"], 1)
+  let task = try mk("task.created", "web", ["taskId": "t", "observationIds": ["public", "private"], "approvedBy": "Sam"], 2)
+  let child = try mk("observation.created", "b", ["observationId": "child", "taskId": "t"], 3)
+  for events in [[child, task, publicReport, privateReport], [child, task, publicReport]] {
+    let view = projectIncident(events)
+    let projectedTask = try #require(view.tasks["t"])
+    #expect(projectedTask.cloudRestricted)
+    #expect(view.observations["child"]?.cloudRestricted == true)
+    #expect(view.observations["public"]?.cloudRestricted == false)
+    #expect(taskBriefInput(task: projectedTask, observations: view.observations, now: t0).reports.map(\.observationId) == ["public"])
+  }
+}
+
 @Test func placeNotesRetiredOnlyByANamedPersonOrTheAuthorFilteredByPriorityDistanceAndKind() throws {
   let events = [
     try mk("place.pinned", "a", ["placeId": "p1", "kind": "hazard", "priority": "urgent", "title": "Gas leak", "location": simLocation(0, -400).json], 1),

@@ -32,6 +32,20 @@ class CommentsPlacesTest {
     assertEquals(listOf("c1"), view.comments["observation:o1"]!!.map { it.commentId })
   }
 
+  @Test fun `private and missing report sources close cloud AI routes`() {
+    val privateReport = mk("observation.created", "a", mapOf("observationId" to s("private"), "privacyClass" to s("person_related")), 1)
+    val publicReport = mk("observation.created", "a", mapOf("observationId" to s("public")), 1)
+    val task = mk("task.created", "web", mapOf("taskId" to s("t"), "observationIds" to Json.strings(listOf("public", "private")), "approvedBy" to s("Sam")), 2)
+    val child = mk("observation.created", "b", mapOf("observationId" to s("child"), "taskId" to s("t")), 3)
+    for (events in listOf(listOf(child, task, publicReport, privateReport), listOf(child, task, publicReport))) {
+      val view = projectIncident(events)
+      assertEquals(true, view.tasks["t"]?.cloudRestricted)
+      assertEquals(true, view.observations["child"]?.cloudRestricted)
+      assertEquals(false, view.observations["public"]?.cloudRestricted)
+      assertEquals(listOf("public"), FieldChecks.taskBriefInput(view.tasks.getValue("t"), view.observations, t(4)).reports.map { it.observationId })
+    }
+  }
+
   @Test fun `place notes - pinned, retired only by a named person or the author, filtered by priority, distance and kind`() {
     val events = listOf(
       mk("place.pinned", "a", mapOf("placeId" to s("p1"), "kind" to s("hazard"), "priority" to s("urgent"), "title" to s("Gas leak"), "location" to simLocation(0.0, -400.0).toJson()), 1),

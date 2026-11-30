@@ -33,6 +33,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
@@ -324,7 +325,7 @@ private fun CaptureTab(vm: FieldViewModel, s: UiState) {
       note, { note = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp), label = { Text("What do you see?") }, colors = ledgerFieldColors(),
     )
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text("About a person (stays on this phone)", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+      Text("About a person (stays on the mesh)", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
       Switch(person, { person = it })
     }
     LedgerButton(
@@ -711,7 +712,7 @@ private fun ReportBackForm(vm: FieldViewModel, s: UiState, task: FieldTask, onCl
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
       Checkbox(person, { person = it })
-      Text("About a person (stays on this phone)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+      Text("About a person (stays on the mesh)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       LedgerButton(

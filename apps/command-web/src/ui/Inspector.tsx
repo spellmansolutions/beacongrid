@@ -405,11 +405,7 @@ export function Inspector({
         node={node}
         targetType="observation"
         targetId={obs.observationId}
-        subject={
-          obs.privacyClass === "person_related"
-            ? "a person-related report"
-            : obs.humanStatement || obsTitle(obs)
-        }
+        subject="an observation report"
       />
     </section>
   );

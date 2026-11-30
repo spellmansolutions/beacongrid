@@ -23,7 +23,7 @@ data class AiOutput(
     fun fromJson(j: Json?): AiOutput? {
       val o = j?.obj ?: return null
       // Match mesh-core: suggestions without a tags array are ignored.
-      val tags = o["tags"]?.stringList ?: return null
+      val tags = o["tags"]?.list?.mapNotNull { it.string } ?: return null
       return AiOutput(
         o["category"]?.string ?: return null, tags, o["accessState"]?.string ?: "unknown",
         o["summary"]?.string ?: "", o["mentionsPerson"]?.bool ?: false, o["needsHumanReview"]?.bool ?: false,
@@ -63,6 +63,7 @@ data class FieldObservation(
   val taskId: String? = null,
   /** Report-backs that follow this report up, oldest first. */
   val followUpIds: List<String> = emptyList(),
+  val cloudRestricted: Boolean = false,
 )
 
 data class GeoPoint(val latE7: Long, val lonE7: Long)
@@ -88,6 +89,7 @@ data class FieldTask(
   /** One of [TASK_KINDS]; "check" when missing or unknown. */
   val kind: String = "check",
   val outcome: TaskOutcome? = null,
+  val cloudRestricted: Boolean = false,
 )
 
 /** Where a message was sent from; [simulated] in the demo. */
@@ -271,6 +273,39 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
       }
     }
   }
+  // The cloud route must also respect journal links whose parent has not reached this phone.
+  val confirmationSources = sorted.filter { it.eventType == "observation.confirmed" }
+    .mapNotNull { e ->
+      val id = e.payload["observationId"]?.string ?: return@mapNotNull null
+      val source = e.payload["sourceObservationId"]?.string ?: return@mapNotNull null
+      id to source
+    }.groupBy({ it.first }, { it.second })
+  val restrictedMessages = ChatAi.restrictedMessageIds(messages.values)
+  val restrictedReports = obs.values.filter { it.privacyClass == "person_related" }.mapTo(HashSet()) { it.observationId }
+  for (e in sorted) {
+    if (e.eventType != "observation.created") continue
+    val id = e.payload["observationId"]?.string ?: continue
+    val source = e.payload["fromMessageId"]?.string ?: continue
+    if (source !in messages || source in restrictedMessages) restrictedReports.add(id)
+  }
+  val restrictedTasks = HashSet<String>()
+  var changed: Boolean
+  do {
+    changed = false
+    for (t in tasks.values) {
+      if (t.observationIds.any { it !in obs || it in restrictedReports }) {
+        changed = restrictedTasks.add(t.taskId) || changed
+      }
+    }
+    for (o in obs.values) {
+      val sources = listOfNotNull(o.followsUp) + confirmationSources[o.observationId].orEmpty()
+      if (sources.any { it !in obs || it in restrictedReports } ||
+        o.taskId?.let { it !in tasks || it in restrictedTasks } == true
+      ) {
+        changed = restrictedReports.add(o.observationId) || changed
+      }
+    }
+  } while (changed)
   // Report-backs: link each follow-up to the report it follows (obs is in time order, so oldest first).
   // Skip self-links and cycles so followUpIds stay a DAG.
   fun createsCycle(from: String, to: String): Boolean {
@@ -284,16 +319,22 @@ fun projectIncident(events: List<EventEnvelope>): IncidentView {
     return false
   }
   val followUps = HashMap<String, MutableList<String>>()
-  for (o in obs.values) {
+  val invalidFollowUps = HashSet<String>()
+  for (o in obs.values.sortedWith(compareBy({ it.occurredAt }, { it.observationId }))) {
     val f = o.followsUp ?: continue
-    if (f != o.observationId && f in obs && !createsCycle(o.observationId, f)) {
+    if (createsCycle(o.observationId, f)) {
+      invalidFollowUps.add(o.observationId)
+    } else if (f in obs) {
       followUps.getOrPut(f) { mutableListOf() } += o.observationId
     }
   }
   val (team, rollCalls) = projectTeam(sorted)
   return IncidentView(
-    obs.mapValues { (id, o) -> o.copy(cloudAccepted = o.createdEventId in accepted, followUpIds = followUps[id] ?: emptyList()) },
-    tasks, accepted, messages, broadcasts, names, team, rollCalls, projectSos(sorted), projectComments(sorted), projectPlaces(sorted),
+    obs.mapValues { (id, o) ->
+      o.copy(cloudAccepted = o.createdEventId in accepted, followUpIds = followUps[id].orEmpty(),
+        followsUp = o.followsUp.takeUnless { id in invalidFollowUps }, cloudRestricted = id in restrictedReports)
+    },
+    tasks.mapValues { (id, t) -> t.copy(cloudRestricted = id in restrictedTasks) }, accepted, messages, broadcasts, names, team, rollCalls, projectSos(sorted), projectComments(sorted), projectPlaces(sorted),
   )
 }
 

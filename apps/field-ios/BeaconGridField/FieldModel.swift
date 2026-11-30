@@ -359,7 +359,8 @@ final class FieldModel {
   /// A short brief for a task from this phone's journal. Shown only: never journaled or sent.
   func briefTask(_ task: FieldTask) async throws -> (result: TaskBriefResult, reports: [TaskBriefReport]) {
     let input = taskBriefInput(task: task, observations: view.observations, now: Date())
-    let r = try await FieldAI.taskBrief(task: task.description, input: input, uplink: uplink)
+    let allowCloud = view.tasks[task.taskId]?.cloudRestricted == false
+    let r = try await FieldAI.taskBrief(task: task.description, input: input, uplink: uplink && allowCloud)
     say("Task brief made \(r.route == "ON_DEVICE" ? "on this phone" : "in the cloud") from \(input.reports.count) reports")
     return (r, input.reports)
   }
@@ -436,7 +437,7 @@ final class FieldModel {
     guard let obs = view.observations[observationId], obs.confirmed == nil else { return }
     aiState[observationId] = .working
     do {
-      let r = try await FieldAI.structure(note: obs.humanStatement, personRelated: obs.privacyClass == "person_related", uplink: uplink)
+      let r = try await FieldAI.structure(note: obs.humanStatement, personRelated: obs.privacyClass == "person_related" || obs.cloudRestricted, uplink: uplink)
       var payload: [String: JSONValue] = [
         "observationId": .string(observationId), "purpose": "capture_tags", "route": .string(r.route), "model": .string(r.model),
         "promptVersion": .string(r.promptVersion), "latencyMs": .int(Int64(r.latencyMs)), "inferredForDeviceId": .string(obs.authorDeviceId),
@@ -682,7 +683,7 @@ final class FieldModel {
     var parts: [String] = []
     if !reasons.isEmpty { parts.append(reasons.map(\.rawValue).joined(separator: ", ")) }
     if !trimmed.isEmpty { parts.append(trimmed) }
-    await postMessage(text: "SOS: I need help. " + parts.joined(separator: ". "), to: nil, photo: nil, personRelated: false, replyTo: nil)
+    await postMessage(text: "SOS: I need help. " + parts.joined(separator: ". "), to: nil, photo: nil, personRelated: true, replyTo: nil)
   }
 
   /// "I'm on my way": at most one per device, signed with this phone's name.

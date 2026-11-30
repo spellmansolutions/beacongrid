@@ -132,3 +132,27 @@ test("verify-export passes an honest export and fails a doctored one", async () 
       err.status === 1 && /contentHash mismatch/.test(err.stdout),
   );
 });
+
+
+test("shared exports omit dependent records and their derived map properties", async () => {
+  const events = await journal();
+  const mk = (eventType: EventType, payload: Record<string, unknown>) =>
+    createEnvelope({ incidentId: INC, authorDeviceId: "android-1", eventType, payload });
+  const privateTask = await mk("task.created", {
+    taskId: "mesh-only-task", approvedBy: "S", observationIds: ["obs-road", "obs-person"],
+  });
+  const followUp = await mk("observation.created", {
+    observationId: "mesh-only-report", followsUp: "obs-person", humanStatement: "Sensitive follow-up", location: loc,
+  });
+  const confirmation = await mk("observation.confirmed", {
+    observationId: "obs-road", sourceObservationId: "mesh-only-report",
+    confirmed: { category: "access_obstruction", tags: ["sensitive-tag"], accessState: "open" },
+  });
+  const doc = await exportOf([...events, privateTask, followUp, confirmation]);
+  assert.equal(doc.counts.personRelatedOmitted, 2);
+  assert.equal(doc.counts.tasks, 0);
+  assert.equal(doc.geojson.features.length, 1);
+  assert.deepEqual(doc.geojson.features[0].properties.tasks, []);
+  assert.equal(doc.geojson.features[0].properties.access, "blocked");
+  assert.doesNotMatch(JSON.stringify(doc), /mesh-only-task|mesh-only-report|sensitive-tag|Sensitive follow-up/);
+});

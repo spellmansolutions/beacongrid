@@ -75,6 +75,13 @@ function toEnvelope(data: Record<string, unknown>): EventEnvelope {
   return e as unknown as EventEnvelope;
 }
 
+function cloudPhotoHashes(events: EventEnvelope[], heldHashes: ReadonlySet<string>): Set<string> {
+  return new Set(
+    events.flatMap((e) => Array.isArray(e.payload.evidenceHashes) ? e.payload.evidenceHashes : [])
+      .filter((h): h is string => typeof h === "string" && !heldHashes.has(h)),
+  );
+}
+
 export class Gateway {
   private deps: GatewayDeps;
   private db: Firestore | null = null;
@@ -87,6 +94,8 @@ export class Gateway {
   private running = false;
   private again = false;
   private missingBlobs = new Set<string>();
+  private uploadedBlobs = new Set<string>();
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(deps: GatewayDeps) {
     this.deps = deps;
@@ -111,6 +120,8 @@ export class Gateway {
       if (!this.member && this.user) void this.join();
       this.kick();
     } else {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
       await disableNetwork(this.db);
       this.deps.onState({ kind: "offline" });
       this.deps.log(
@@ -226,9 +237,18 @@ export class Gateway {
     } catch (err) {
       this.deps.onState({ kind: "error", message: (err as Error).message });
       this.deps.log("warn", `Cloud sync failed: ${(err as Error).message}`);
+      this.scheduleRetry();
     } finally {
       this.running = false;
     }
+  }
+
+  private scheduleRetry(): void {
+    if (!this.online || this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.kick();
+    }, 30_000);
   }
 
   private async uploadOnce(): Promise<void> {
@@ -237,41 +257,33 @@ export class Gateway {
     const store = this.deps.store();
     const all = await store.allEvents();
     const held = heldFromCloud(all);
-    const events = all.filter(
-      (e) => !this.cloudIds.has(e.eventId) && !held.eventIds.has(e.eventId),
-    );
-    if (!events.length) {
-      this.deps.onState({ kind: "synced", events: this.cloudIds.size });
-      return;
-    }
-    this.deps.onState({ kind: "syncing", pending: events.length });
+    const eligible = all.filter((e) => !held.eventIds.has(e.eventId));
+    const events = eligible.filter((e) => !this.cloudIds.has(e.eventId));
+    if (events.length)
+      this.deps.onState({ kind: "syncing", pending: events.length });
 
-    // Photos before the records that cite them, so a cloud reader never sees a dangling hash.
-    const hashes = new Set(
-      events
-        .flatMap((e) =>
-          Array.isArray(e.payload.evidenceHashes)
-            ? (e.payload.evidenceHashes as string[])
-            : [],
-        )
-        .filter((h) => !held.blobHashes.has(h)),
-    );
+    // An event can arrive before its photo. Revisit hashes even for events already uploaded.
+    const hashes = cloudPhotoHashes(eligible, held.blobHashes);
+    let failed = false;
     for (const hash of hashes) {
+      if (this.uploadedBlobs.has(hash)) continue;
       const blob = await store.getBlob(hash);
-      if (!blob) continue; // still crossing the mesh; the record goes up without it
+      if (!blob) continue;
       const ref = doc(db, `incidents/${incidentId}/blobs/${hexOf(hash)}`);
-      if ((await getDoc(ref)).exists()) continue;
       try {
-        await setDoc(ref, {
-          hash,
-          mime: blob.meta.mime,
-          size: blob.meta.size,
-          dataB64: bytesToBase64(blob.data),
-          uploadedBy: this.user!.uid,
-          uploadedAt: serverTimestamp(),
-        });
+        if (!(await getDoc(ref)).exists()) {
+          await setDoc(ref, {
+            hash,
+            mime: blob.meta.mime,
+            size: blob.meta.size,
+            dataB64: bytesToBase64(blob.data),
+            uploadedBy: this.user!.uid,
+            uploadedAt: serverTimestamp(),
+          });
+        }
+        this.uploadedBlobs.add(hash);
       } catch (err) {
-        // Transient failures retry on the next sync pass.
+        failed = true;
         this.deps.log(
           "warn",
           `Photo ${hash.slice(7, 15)} not uploaded: ${(err as Error).message}`,
@@ -290,7 +302,7 @@ export class Gateway {
         this.cloudIds.add(e.eventId);
         if (e.eventType !== "sync.cloud_accepted") accepted.push(e.eventId);
       } catch (err) {
-        // Do not mark as uploaded: a transient failure must retry on the next pass.
+        failed = true;
         this.deps.log(
           "warn",
           `Event ${e.eventType} ${e.eventId.slice(-6)} not uploaded: ${(err as Error).message}`,
@@ -311,26 +323,35 @@ export class Gateway {
         });
       this.again = true;
     }
+    if (failed) {
+      this.deps.onState({ kind: "error", message: "Cloud upload incomplete. Retrying." });
+      this.scheduleRetry();
+    } else if (!this.again) {
+      this.deps.onState({ kind: "synced", events: this.cloudIds.size });
+    }
   }
 
-  /** Observations whose photo never reached this device over the mesh: fetch from the cloud. */
+  /** Fetch attachments for cloud events when they have not crossed the local mesh. */
   private async fetchMissingBlobs(): Promise<void> {
     const db = this.db!;
     const store = this.deps.store();
-    const wanted = new Set<string>();
-    for (const e of await store.allEvents()) {
-      if (e.eventType !== "observation.created") continue;
-      for (const h of (e.payload.evidenceHashes as string[] | undefined) ?? [])
-        wanted.add(h);
-    }
+    const events = await store.allEvents();
+    const held = heldFromCloud(events);
+    const wanted = cloudPhotoHashes(
+      events.filter((e) => this.cloudIds.has(e.eventId) && !held.eventIds.has(e.eventId)),
+      held.blobHashes,
+    );
     for (const hash of wanted) {
       if (this.missingBlobs.has(hash) || (await store.getBlob(hash))) continue;
       const snap = await getDoc(
         doc(db, `incidents/${this.deps.incidentId}/blobs/${hexOf(hash)}`),
       );
       if (!snap.exists()) {
-        this.missingBlobs.add(hash); // not in the cloud yet; try again on the next snapshot
-        setTimeout(() => this.missingBlobs.delete(hash), 30_000);
+        this.missingBlobs.add(hash);
+        setTimeout(() => {
+          this.missingBlobs.delete(hash);
+          if (this.online) this.kick();
+        }, 30_000);
         continue;
       }
       const d = snap.data();

@@ -163,11 +163,16 @@ func projectCommentsAndPlaces(_ sorted: [EventEnvelope], into v: inout IncidentV
     }
     return false
   }
+  var invalidFollowUps: [String] = []
   for o in v.observations.values.sorted(by: { ($0.occurredAt, $0.observationId) < ($1.occurredAt, $1.observationId) }) {
-    if let f = o.followsUp, f != o.observationId, v.observations[f] != nil, !createsCycle(from: o.observationId, to: f) {
-      v.observations[f]!.followUpIds.append(o.observationId)
+    guard let f = o.followsUp else { continue }
+    if createsCycle(from: o.observationId, to: f) {
+      invalidFollowUps.append(o.observationId)
+    } else {
+      v.observations[f]?.followUpIds.append(o.observationId)
     }
   }
+  for id in invalidFollowUps { v.observations[id]?.followsUp = nil }
 }
 
 // MARK: filterPlaces

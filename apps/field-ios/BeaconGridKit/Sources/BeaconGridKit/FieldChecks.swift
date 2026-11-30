@@ -275,19 +275,19 @@ public struct TaskBriefInput: Sendable, Equatable {
 /// numbered 1..n. Person-related reports there are only counted.
 public func taskBriefInput(task: FieldTask, observations: [String: FieldObservation], now: Date) -> TaskBriefInput {
   let cited = task.observationIds.compactMap { observations[$0] }
-  let anchor = cited.first { $0.location != nil }?.location
+  let anchor = cited.first { $0.location != nil && $0.privacyClass == "general" && !$0.cloudRestricted }?.location
   let citedIds = Set(cited.map(\.observationId))
-  var picked: [(o: FieldObservation, d: Double?)] = cited.filter { $0.privacyClass == "general" }.map { o in
+  var picked: [(o: FieldObservation, d: Double?)] = cited.filter { $0.privacyClass == "general" && !$0.cloudRestricted }.map { o in
     (o, anchor.flatMap { a in o.location.map { distanceM(a, $0) } })
   }
-  var personRelated = Set(cited.filter { $0.privacyClass != "general" }.map(\.observationId))
+  var personRelated = Set(cited.filter { $0.privacyClass != "general" || $0.cloudRestricted }.map(\.observationId))
   if let anchor {
     var near: [(o: FieldObservation, d: Double?)] = []
     for o in observations.values where !citedIds.contains(o.observationId) {
       guard let loc = o.location else { continue }
       let d = distanceM(anchor, loc)
       guard d <= TaskBrief.radiusM else { continue }
-      if o.privacyClass == "general" { near.append((o, d)) } else { personRelated.insert(o.observationId) }
+      if o.privacyClass == "general" && !o.cloudRestricted { near.append((o, d)) } else { personRelated.insert(o.observationId) }
     }
     picked += near.sorted { ($0.d ?? 0, $0.o.observationId) < ($1.d ?? 0, $1.o.observationId) }
   }

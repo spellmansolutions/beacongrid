@@ -36,8 +36,9 @@ test('comments on a person-related report, or marked person-related, stay off th
   const person = await mk('observation.created', { observationId: 'op', privacyClass: 'person_related' });
   const onPerson = await mk('comment.added', { commentId: 'c1', target: { type: 'observation', id: 'op' }, text: 'x' });
   const marked = await mk('comment.added', { commentId: 'c2', target: { type: 'task', id: 't' }, text: 'y', privacyClass: 'person_related' });
-  const plain = await mk('comment.added', { commentId: 'c3', target: { type: 'task', id: 't' }, text: 'z' });
-  const held = heldFromCloud([person, onPerson, marked, plain]).eventIds;
+  const general = await mk('observation.created', { observationId: 'og' });
+  const plain = await mk('comment.added', { commentId: 'c3', target: { type: 'observation', id: 'og' }, text: 'z' });
+  const held = heldFromCloud([person, general, onPerson, marked, plain]).eventIds;
   assert.ok(held.has(onPerson.eventId) && held.has(marked.eventId) && !held.has(plain.eventId));
 });
 
@@ -83,4 +84,49 @@ test('task.status and general follow-ups of a person-related report stay off the
   assert.ok(held.eventIds.has(status.eventId));
   assert.ok(held.eventIds.has(followUp.eventId));
   assert.ok(held.blobHashes.has('sha256:fu'));
+});
+
+
+test('privacy follows report-back chains and mesh-only threads independently of arrival order', async () => {
+  const mk = (eventType: EventType, payload: Record<string, unknown>) =>
+    createEnvelope({ incidentId: 'run-x', authorDeviceId: 'a', eventType, payload });
+  const root = await mk('observation.created', { observationId: 'root', privacyClass: 'person_related' });
+  const first = await mk('observation.created', { observationId: 'first', followsUp: 'root' });
+  const second = await mk('observation.created', { observationId: 'second', followsUp: 'first' });
+  const task = await mk('task.created', { taskId: 'task', observationIds: ['second'] });
+  const report = await mk('observation.created', { observationId: 'report', taskId: 'task', evidenceHashes: ['sha256:report'] });
+  const outcome = await mk('task.status', { taskId: 'task', status: 'done', reportObservationId: 'report' });
+  const pin = await mk('place.pinned', { placeId: 'private', privacyClass: 'person_related' });
+  const retired = await mk('place.retired', { placeId: 'private', note: 'sensitive detail' });
+  const onPlace = await mk('comment.added', { target: { type: 'place', id: 'private' }, evidenceHashes: ['sha256:comment'] });
+  const onTask = await mk('comment.added', { target: { type: 'task', id: 'task' } });
+  const onSos = await mk('comment.added', { target: { type: 'sos', id: 'sos' } });
+  const publicPin = await mk('place.pinned', { placeId: 'public' });
+  const publicComment = await mk('comment.added', { target: { type: 'place', id: 'public' } });
+  const privateEvents = [root, first, second, task, report, outcome, pin, retired, onPlace, onTask, onSos];
+  for (const events of [privateEvents, [...privateEvents].reverse()]) {
+    const { eventIds, blobHashes } = heldFromCloud([...events, publicPin, publicComment]);
+    assert.deepEqual(eventIds, new Set(privateEvents.map((e) => e.eventId)));
+    assert.deepEqual(blobHashes, new Set(['sha256:report', 'sha256:comment']));
+  }
+});
+
+test('dependent events wait for missing records and release when the records are public', async () => {
+  const mk = (eventType: EventType, payload: Record<string, unknown>) =>
+    createEnvelope({ incidentId: 'run-x', authorDeviceId: 'a', eventType, payload });
+  const report = await mk('observation.created', { observationId: 'child', followsUp: 'parent' });
+  const suggestion = await mk('ai.suggestion', { observationId: 'child' });
+  const parent = await mk('observation.created', { observationId: 'parent' });
+  assert.deepEqual(heldFromCloud([report, suggestion]).eventIds, new Set([report.eventId, suggestion.eventId]));
+  assert.equal(heldFromCloud([report, suggestion, parent]).eventIds.size, 0);
+});
+
+
+test('legacy SOS chat details and replies stay on the mesh', async () => {
+  const mk = (payload: Record<string, unknown>) =>
+    createEnvelope({ incidentId: 'run-x', authorDeviceId: 'a', eventType: 'message.posted', payload });
+  const sos = await mk({ messageId: 'sos', text: 'SOS update (s1): injury' });
+  const reply = await mk({ messageId: 'r', replyTo: 'sos', text: 'Coming to you' });
+  const plain = await mk({ messageId: 'p', text: 'Road closed' });
+  assert.deepEqual(heldFromCloud([reply, plain, sos]).eventIds, new Set([sos.eventId, reply.eventId]));
 });

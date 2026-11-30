@@ -30,10 +30,10 @@ public struct AIOutput: Sendable, Equatable, Codable {
   init?(_ v: JSONValue?) {
     guard let o = v?.object, let c = o["category"]?.string,
       // Match mesh-core: suggestions without a tags array are ignored.
-      let tagsArr = o["tags"]?.stringArray
+      let tagsArr = o["tags"]?.array
     else { return nil }
     category = c
-    tags = tagsArr
+    tags = tagsArr.compactMap(\.string)
     accessState = o["accessState"]?.string ?? "unknown"
     summary = o["summary"]?.string ?? ""
     mentionsPerson = o["mentionsPerson"]?.bool ?? false
@@ -105,6 +105,7 @@ public struct FieldObservation: Sendable, Identifiable, Equatable {
   public var taskId: String? = nil
   /// Report-backs that follow this report up, oldest first.
   public var followUpIds: [String] = []
+  public var cloudRestricted = false
 }
 
 public struct FieldTask: Sendable, Identifiable, Equatable {
@@ -121,6 +122,7 @@ public struct FieldTask: Sendable, Identifiable, Equatable {
   public var kind: TaskKind = .check
   /// The report-back, when the task is done or could not be done.
   public var outcome: TaskReportBack? = nil
+  public var cloudRestricted = false
 }
 
 /// Where a message was sent from (as in observation.created's `location`).
@@ -348,11 +350,50 @@ public func projectIncident(_ events: [EventEnvelope]) -> IncidentView {
     default: break
     }
   }
+  restrictCloudReports(sorted, in: &v)
   projectCommentsAndPlaces(sorted, into: &v)
   projectSos(sorted, into: &v)
   projectTeam(sorted, into: &v)
   for id in v.observations.keys { v.observations[id]!.cloudAccepted = v.cloudAccepted.contains(v.observations[id]!.createdEventId) }
   return v
+}
+
+/// Include report-backs and tasks whose sources are mesh-only or still arriving.
+private func restrictCloudReports(_ events: [EventEnvelope], in view: inout IncidentView) {
+  var confirmationSources: [String: [String]] = [:]
+  for e in events where e.eventType == "observation.confirmed" {
+    if let id = e.payload["observationId"]?.string, let source = e.payload["sourceObservationId"]?.string {
+      confirmationSources[id, default: []].append(source)
+    }
+  }
+  var reports = Set(view.observations.values.filter { $0.privacyClass == "person_related" }.map(\.observationId))
+  let restrictedMessages = restrictedMessageIds(Array(view.messages.values))
+  for e in events where e.eventType == "observation.created" {
+    if let id = e.payload["observationId"]?.string,
+      let source = e.payload["fromMessageId"]?.string,
+      view.messages[source] == nil || restrictedMessages.contains(source)
+    {
+      reports.insert(id)
+    }
+  }
+  var tasks = Set<String>()
+  var changed = false
+  repeat {
+    changed = false
+    for t in view.tasks.values where t.observationIds.contains(where: { view.observations[$0] == nil || reports.contains($0) }) {
+      if tasks.insert(t.taskId).inserted { changed = true }
+    }
+    for o in view.observations.values {
+      let sources = [o.followsUp].compactMap { $0 } + confirmationSources[o.observationId, default: []]
+      if sources.contains(where: { view.observations[$0] == nil || reports.contains($0) })
+        || o.taskId.map({ view.tasks[$0] == nil || tasks.contains($0) }) == true
+      {
+        if reports.insert(o.observationId).inserted { changed = true }
+      }
+    }
+  } while changed
+  for id in reports { view.observations[id]?.cloudRestricted = true }
+  for id in tasks { view.tasks[id]?.cloudRestricted = true }
 }
 
 public enum DeliveryState: String, Sendable { case localOnly = "Only on this phone", peerReceived = "Reached a peer", cloudAccepted = "Safe in the cloud" }

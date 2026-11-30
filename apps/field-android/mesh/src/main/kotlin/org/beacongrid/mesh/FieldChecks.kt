@@ -204,15 +204,15 @@ object FieldChecks {
   fun taskBriefInput(task: FieldTask, observations: Map<String, FieldObservation>, now: Instant): TaskBriefInput {
     val nowMs = now.toEpochMilli()
     val cited = task.observationIds.mapNotNull { observations[it] }.distinctBy { it.observationId }
-    val anchor = cited.firstOrNull { it.location != null }?.location
+    val anchor = cited.firstOrNull { it.location != null && !it.cloudRestricted && it.privacyClass == "general" }?.location
     val inArea = if (anchor == null) emptyList() else observations.values
       .filter { o -> o.location != null && o.observationId !in task.observationIds }
       .map { it to distanceM(anchor, it.location!!) }
       .filter { it.second <= TASK_BRIEF_RADIUS_M }
       .sortedBy { it.second }
       .map { it.first }
-    val listed = (cited.filter { it.privacyClass == "general" } + inArea.filter { it.privacyClass == "general" }).take(TASK_BRIEF_MAX_REPORTS)
-    val personRelated = (cited + inArea).count { it.privacyClass != "general" }
+    val listed = (cited.filter { it.privacyClass == "general" && !it.cloudRestricted } + inArea.filter { it.privacyClass == "general" && !it.cloudRestricted }).take(TASK_BRIEF_MAX_REPORTS)
+    val personRelated = (cited + inArea).count { it.privacyClass != "general" || it.cloudRestricted }
     val reports = listed.mapIndexed { i, o ->
       val (category, access) = tagsOf(o)
       BriefReport(

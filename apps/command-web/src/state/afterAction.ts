@@ -3,6 +3,7 @@ import {
   type EventEnvelope,
   type Provenance,
 } from "@beacongrid/mesh-core";
+import { heldFromCloud } from "../cloud/privacy.ts";
 
 /**
  * After-action export (stretch S12): one file holding the run's journal exactly as received
@@ -26,21 +27,15 @@ export function buildAfterAction(
   events: EventEnvelope[],
   meta: AfterActionMeta,
 ) {
-  const view = projectIncident(events);
-  const personIds = new Set(
-    [...view.observations.values()]
-      .filter((o) => o.privacyClass === "person_related")
-      .map((o) => o.observationId),
-  );
+  const held = heldFromCloud(events);
+  const personRelatedOmitted = new Set(
+    events.filter((e) => e.eventType === "observation.created" && held.eventIds.has(e.eventId))
+      .map((e) => e.payload.observationId),
+  ).size;
   const shared = events
-    .filter(
-      (e) =>
-        !(
-          typeof e.payload.observationId === "string" &&
-          personIds.has(e.payload.observationId)
-        ),
-    )
-    .sort((a, b) => (a.eventId < b.eventId ? -1 : 1));
+    .filter((e) => !held.eventIds.has(e.eventId))
+    .sort((a, b) => a.eventId.localeCompare(b.eventId));
+  const view = projectIncident(shared);
 
   const tasksByObs = new Map<
     string,
@@ -110,11 +105,11 @@ export function buildAfterAction(
     exportedAt: meta.exportedAt,
     exportedByDeviceId: meta.exportedByDeviceId,
     notice:
-      "Prototype for decision support only. Locations in demo runs are simulated. Person-related reports are omitted.",
+      "Prototype for decision support only. Locations in demo runs are simulated. Mesh-only records are omitted.",
     counts: {
       events: shared.length,
       observations: features.length,
-      personRelatedOmitted: personIds.size,
+      personRelatedOmitted,
       leads: view.leads.size,
       tasks: view.tasks.size,
       flaggedAuthorship: shared.filter((e) =>
