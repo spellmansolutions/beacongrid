@@ -152,7 +152,9 @@ fun deviceLabel(view: IncidentView, deviceId: String): String {
 
 const val MAX_DEVICE_NAME = 40
 private val CONTROL_CHARS = Regex("[\\u0000-\\u001f\\u007f]")
-private val WHITESPACE = Regex("(?U)\\s+")
+// Not "(?U)\s": Android's ICU regex rejects the (?U) flag and the app crashes at class load.
+// \s plus every Unicode separator (\p{Z}) and NEL matches the same set on the JVM and on Android.
+private val WHITESPACE = Regex("[\\s\\p{Z}\\u0085]+")
 
 /** Names are short, single-line and trimmed; anything else is ignored. */
 fun cleanDeviceName(v: String?): String =
